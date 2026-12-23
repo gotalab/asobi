@@ -1,0 +1,1783 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>文字の海</title>
+<meta name="claude:search" content="見えるものが、すべて自分のコードの文字でできている、30秒の音つき映像作品。画像も、音源も、3Dモデルも、フォントも使わず、文字の形まで自分で描く。エディタの画面を、文字の鯨が突き破って飛び出し、落ちた衝撃でページが夜の海になる。鯨は鯨を描くコードの文字、月は月を描くコードの文字でできている。飛び散った文字は、ある一点から見たときだけ、もとのページに並ぶ。終わったあとは、画面をつかんで動かすと、文字が空中に浮いているのが見える。WebGL のデモシーン作品。">
+<style>
+:root { color-scheme: dark; }
+html, body { height: 100%; margin: 0; background: #000; overflow: hidden; }
+#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+#view.loose { cursor: grab; }
+#view.loose:active { cursor: grabbing; }
+#panel { position: fixed; right: max(20px, 4vw); bottom: max(20px, 5vh); display: grid; justify-items: end; gap: 6px; color: #86a0bc; transition: opacity .3s; }
+#panel.away { opacity: 0; visibility: hidden; transition: opacity .3s, visibility 0s .3s; }
+#panel p { margin: 0; padding: 4px 8px; background: #000c; }
+#panel div { display: flex; flex-wrap: wrap; justify-content: end; gap: 10px; }
+#panel svg { display: block; height: 26px; max-width: 86vw; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
+.ear { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+button { padding: 10px 8px; border: 0; background: #000c; color: #8fe3cf; cursor: pointer; }
+#quiet { color: #c9d6e6; }
+button:hover, #quiet:hover { color: #fff; }
+button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+@media (max-width: 640px) { #panel { left: 20px; right: 20px; justify-items: start; } #panel div { justify-content: start; } }
+@media (prefers-reduced-motion: reduce) { #panel, #panel.away { transition: none; } }
+</style>
+</head>
+<body>
+<canvas id="view" role="img" aria-label="見えるものが、すべて自分のコードの文字でできた30秒の映像。文字の鯨がページを突き破り、海になったページから月の前へ跳び、飛び散った文字がもとのページに並ぶ"></canvas>
+<div id="panel">
+<p id="note" role="status"></p>
+<div><button id="play" type="button" hidden></button><button id="quiet" type="button" hidden></button></div>
+</div>
+<noscript>この作品は、JavaScript で動きます。</noscript>
+<script type="module" id="sea">
+// sea.js
+//
+// 海も、月も、鯨も、空も、水しぶきも、
+// 見えるものは、ぜんぶこのコードの文字です。
+// 画像も、音源も、3Dモデルも、フォントもありません。
+
+const FILM = 30;          // 秒
+
+const CUE = {
+  burst:   0.0,           // 鯨が、ページを破って出る
+  slam:    3.0,           // 落ちて、ページが海になる
+  shadow:  4.6,           // もういちど、下を通る
+  horizon: 7.4,           // 月がのぼる
+  hush:   11.4,           // 海が静まる
+  breach: 13.4,           // 跳ぶ
+  slow:   18.0,           // 時間が、ほとんど止まる
+  eye:    20.8,           // 目が合う
+  align:  24.0,           // ここからだけ、読める
+  flat:   25.2,           // ただの文字に戻る
+};
+
+const PAGE = { cols: 128, rows: 36 };
+const CELL = { w: .16, h: .32 };
+const SPOT = [0, 0, -95];    // 鯨が跳ぶ場所
+const GRAVITY = 8.6;
+
+// ======== 計算
+
+const { sin, cos, tan, PI, exp, log2, sqrt, abs, min, max, floor, ceil, round, hypot, atan2, asin, sign } = Math;
+const TAU = PI * 2, RAD = PI / 180;
+const clamp = (x, a = 0, b = 1) => min(max(x, a), b);
+const mix = (a, b, t) => a + (b - a) * t;
+const ramp = (a, b, x) => { x = clamp((x - a) / (b - a)); return x * x * (3 - 2 * x); };
+const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
+const sub = (a, b) => add(a, b, -1);
+const scale = (a, k) => a.map(x => x * k);
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const unit = a => scale(a, 1 / (hypot(...a) || 1));
+
+// でたらめに見えて、何度やっても同じ数がならぶ。だから、いつも同じ海になる
+const random = seed => () => {
+  let x = seed += 0x6d2b79f5;
+  x = Math.imul(x ^ x >>> 15, x | 1); x ^= x + Math.imul(x ^ x >>> 7, x | 61);
+  return ((x ^ x >>> 14) >>> 0) / 4294967296;
+};
+
+// 点と点を、なめらかな線でつなぐ
+function curve(...k) {
+  const x = k.filter((_, i) => i % 2 === 0), y = k.filter((_, i) => i % 2), n = x.length;
+  const d = x.slice(1).map((v, i) => (y[i + 1] - y[i]) / (v - x[i]));
+  const m = x.map((_, i) => {
+    if (i === 0) return d[0]; if (i === n - 1) return d[n - 2];
+    const a = d[i - 1], b = d[i]; if (a * b <= 0) return 0;
+    const p = x[i + 1] - x[i], q = x[i] - x[i - 1];
+    return 3 * (p + q) / ((2 * p + q) / a + (p + 2 * q) / b);
+  });
+  return t => {
+    if (t <= x[0]) return y[0]; if (t >= x[n - 1]) return y[n - 1];
+    let i = 0; while (t > x[i + 1]) i++;
+    const h = x[i + 1] - x[i], s = (t - x[i]) / h, r = 1 - s;
+    return y[i] * (1 + 2 * s) * r * r + m[i] * h * s * r * r + y[i + 1] * s * s * (3 - 2 * s) - m[i + 1] * h * s * s * r;
+  };
+}
+
+// ======== 文字の形
+// フォントは使わない。ペンの通る所を、1字ずつ、ここに書いておく。
+// 2文字で1つの点。横と高さを、0からzまでの36だんで書く。
+// ~ のついたかどは、まるくまがる。字の中に、ほかの字を入れてもいい。
+
+const STROKES = `
+0 96e6~eq~4q~46~96 9e9i
+1 49969q 4qeq
+2 4a46~96e6~ebeg~4qeq
+3 4946~96e6~ebeg~9g6g 9geg~eleq~9q4q~4n
+4 c63kfk cbcq
+5 d6565e6d~9ded~ekeq~9q4q~4n
+6 d8c6~a646~4g4j 4j4d~9ded~ejeq~9q4q~4j
+7 46e67q
+8 96d6~dbdg~9g5g~5b56~96 9geg~eleq~9q4q~4l4g~9g
+9 5oq~8qeq~eged edej~9j4j~4d46~96e6~ed
+A 3q96fq 5kdk
+B 4q4696d6~dbdg~9g4g 9geg~eleq~9q4q
+C eae6~9646~4g4q~9qeq~em
+D 464q8qeq~ege6~8646
+E e6464qeq 4gcg
+F e6464q 4gcg
+G eae6~9646~4g4q~9qeq~ekehah
+H 464q e6eq 4geg
+I 56d6 969q 5qdq
+K 464q e64h 7eeq
+L 464qeq
+M 3q369gf6fq
+N 4q46eqe6
+O 96e6~eq~4q~46~96
+P 4q4696e6~eceh~9h4h
+Q 96e6~eq~4q~46~96 9leu
+R 4q4696e6~eceh~9h4h 9heq
+S eae6~9646~4b4g~9geg~eleq~9q4q~4m
+T 36f6 969q
+U 464j4q~9qeq~eje6
+V 369qf6
+W 265q9bdqg6
+X 36fq f63q
+Y 369g f69g9q
+Z 46e64qeq
+a 5e5c~9cec~eheq ei9i4i~4m4q~8qeq~el
+b 464q 4j4c~9cec~ejeq~9q4q~4j
+c efec~9c4c~4j4q~9qeq~en
+d e6eq 4j4c~9cec~ejeq~9q4q~4j
+e 4jejec~9c4c~4j4q~9qdq~eo
+f e6c686~8b8q 3cdc
+g 4j4c~9cec~ejeq~9q4q~4j ecerex~9x5x~4u
+h 464q 4h4c~9cec~eheq
+i 87a7 5c9c9q 4qeq
+j 97b7 5cacasax~6x4x
+k 464q dc4k 7heq
+l 56969k9q~cqeq
+m 3c3q 3g3c~6c9c~9g9q 9g9c~ccfc~fgfq
+n 4c4q 4h4c~9cec~eheq
+o 9cec~eq~4q~4c~9c
+p 4c4x 4j4c~9cec~ejeq~9q4q~4j
+q ecex 4j4c~9cec~ejeq~9q4q~4j
+r 5c5q 5i5c~acec~ef
+s dedc~9c4c~4f4j~9jej~emeq~9q4q~4o
+t 878k8q~cqeq 3cec
+u 4c4j4q~9qeq~el eceq
+v 3c9qfc
+w 2c5q9gdqgc
+x 4ceq ec4q
+y 3c9q fc7v6x~4x3x
+z 4cec4qeq
+! 969j 8papaq8q8p
+" 666b c6cb
+# 865q d6aq 3dgd 2jfj
+$ eae7~9747~4b4g~9geg~elep~9p4p~4l 949s
+% 5686~8c~2c~26~56 dkgk~gq~aq~ak~dk f63q
+& fq5c46~86c6~bb5h3j~3m3q~7qdq~fh
+' 969b
+( c36a~6h6o~cv
+) 63ca~chco~6v
+* 979j 4aeg ea4g
++ 9b9n 3hfh
+, 8papaq7t
+- 4heh
+. 8papaq8q8p
+/ e44u
+: 8eaeaf8f8e 8papaq8q8p
+; 8eaeaf8f8e 8papaq7t
+< e94hep
+= 3dfd 3lfl
+> 49eh4p
+? 4946~96e6~eaee~9h9k 8papaq8q8p
+[ c3636vcv
+\\ 44eu
+] 63c3cv6v
+^ 4d96ed
+_ 2sgs
+\` 65a9
+{ d393~989d9h~5h9h~9l9q9v~dv
+| 919x
+} 5393~989d9h~dh9h~9l9q9v~5v
+~ 3j5d~9hdl~ff
+← fh3h 8c3h8m
+→ 3hfh acfham
+… 3p3q 9p9q fpfq
+· 8gagah8h8g
+あ 69t8 e4dj~hs pclr~bt4u~6naf~lfwf~vnuu~kv
+い 784m5p~8sas~eo qavf~vm
+う d5m7 8er8~rirs~ev
+え e4m6 9cqc6u djik~juou~uu
+お 5bka d4dqdv~8t3p~bkif~mgvh~uotu~ku o6tb
+か 5cibnb~nilv~hvdt e4cl~5v q9ud~wk
+き 79r7 6gte g4pm 9n9v~jvqu
+く n49hov
+け 754i~6v ecwb p4phps~iw
+こ 98r8 8m6u~iutt
+さ 6cta g4ok 9l8v~ivpu
+し b4bmbv~ivqv~um
+す 4aw9 k4kjko~foao~ajae~feke~kjkt~cw
+せ 4ewc o5ohom~jl b7bpbu~iutu
+そ a6p66hwf qgdi~epev~qv
+た 5al9 d4bi~5v jhug ioiu~puwu
+ち 5at9 e49lhf~nfvf~unuv~ev
+つ 4dfaw5~whws~fu
+て 48v6db~elfu~rv
+と b4eg s98g~8o8v~ivtu
+な 4ai9 c4ae~5m o8vc oeoqow~ivcu~dqfm~mosq~wu
+に 754i~7v f9u8 fmet~mtws
+ね a4av 4bdb3q 8kga~nava~vkvpvv~pvjv~krlo~qqus~xv
+の j8io~cr7u~5m49~i8w7~vjut~kv
+は 754i~7v ebwa p4pppw~jvdu~eqgm~notq~xu
+ひ 48d75h~7o9v~gvov~pkp8re~xj
+ふ e4l8 hceg~jkop~kuhw~ct 9k4s qjwr
+へ 3kcbe9~gbxq
+ほ 754i~7v e7w7 efwf o7oqow~jvdu~eqgn~nptr~xu
+ま 68u8 7ftf j4jpjv~dv6v~6r7m~hoqq~vv
+み 87i6fi~8r4u~4p5k~dkol~wr rdqp~jv
+む 4aj9 b4bjbp~7o3m~6iae~bkbqbv~jvovtv~so p9vf
+め 98bk~hr o5ko~at4v~4n5c~ibwa~vkut~kv
+も e4ak~bpcv~kvuv~sk 5bnb 5jmj
+や 4gq5~ucxj~kj h3k9 a8iw
+ゆ 674h~5p8b~iav9~viuq~mqgq~fm k4no~dw
+よ jcub i4ipiv~cv5v~5r6m~gopq~vv
+ら d4m8 9a7mff~mguh~spqv~dv
+り 958l p4qgqr~fw
+る 96p56lge~nfwh~upsw~iw brbn~fnjn~jriw~cwbw~br
+れ a4av 4bdb3q 8kga~lapa~ohnqnv~rvvu~xo
+ろ 96p56lge~nfwh~upsv~dv
+わ a4av 4bdb3q 8kgb~nbwb~wkwt~kv
+を 69s8 f46kdd~ggjh~jo ud9l~aqav~jvsv
+ん h44vah~fijj~ipgv~nvtu~xk
+ア 57u7jg hdhp~7v
+イ s4if~4k idiw
+ウ i3i9 6g69u9uo~cw
+エ 77t7 i7it 4twt
+オ 4bwb m3mvgv lb4r
+カ 5btbrvlv f3fbeo~4w
+キ 69u7 5iwg e4lw
+ク d34h c8s8qo~8w
+コ 67t7tu 5ttt
+サ 4bwb b4bk p4pgps~dw
+シ 85f9 4dbh 7vnr~wa
+ソ 66ch t5so~bw
+タ d34h c8s8qo~8w bgmn
+ツ 689h f6if u7sp~bw
+テ 86s6 4fwf jfjr~9w
+ト c3cw cdsm
+ノ r5on~6v
+ヒ 858p8u~euuu sa8g
+フ 57u7so~aw
+ヘ 3kcbe9~gbxq
+ホ 4awa i3ivdv ah4r qhwr
+マ 47v7il cgmu
+メ q4ko~5v 9bsr
+モ 76t6 4gwg g6gpgu~luuu
+ヤ 4cv9oj d4iw
+ユ 79q9ot 4twt
+ヨ 77t7tu 7iti 7ttt
+ラ 85s5 5dudsq~bw
+ル c6cgbq~4v k4ktsp~xh
+ン 67ec 5vos~wa
+ー 5ivi
+、 6qbv
+。 9pcp~cv~6v~6p~9p
+「 v4k4kk
+」 5vgvgf
+゛ s2u6 w1y5
+゜ v1y1~y7~s7~s1~v1
+氵 4598 3d8g 4vak
+彳 a349 cb3l 8h8v
+扌 4aea 939v5v 3leh
+艹 37x7 c3cb o3ob
+辶 4599 3f9f9p3v 9pcv~xv
+門 444v 44f4fd4d 48f8 l4w4wvsv l4ldwd l8w8
+言 54d4 38f8 5ddd 5idi 5ndndv5v5n
+糸 933a8e d93jej 8j8v 4n3t cnes
+車 36h6 4agagk4k4a 4fgf a3av 3php
+木 3bfb 939v 9c3n adfk
+土 848q 3cec 2reo
+石 36g6 963i 6geger6r6g
+皮 j8jhjp~gv j8x8ud q3qf jfufrp~iv lipq~xv
+弓 35d5db4b3idicu8v
+禾 e346 3bhb a5av ac3n bdgk
+阝 n4nv n4w4sdxf~wlwq~rp
+⺮ 833b 67h7 b7cb l3hb k7x7 p7qb
+⻊ 44e4ed4d44 9d9t 9kek 4i4u 3vft
+海 氵35av g4cc e8w8 gdepxp gdudsvov ckxk ndmp
+月 a5ajaq~4v a5r5rvmv adrd alrl
+鯨 833a 76e6bb 4bgbgm4m4b 4ggg abam 4p3u 8p8t cpdt gpiu q3q7 j7x7 lbvbvhlhlb qhqvnv mlir ulxr
+空 i3i7 5c57v7vc eaeg~6i lalg~ug 9lrl iliu 5uvu
+星 94r4re9e94 99r9 9h5n 8kuk 8pup igiv 4vwv
+水 i3ivdv 4bdbck~4q t7ke jcmm~wr
+波 氵35av e8ehep~av e8w8td m3mf efsfpp~dv hinr~xv
+夜 i3i7 47w7 ca4k 9g9v j9dk hdtdqq~cv hilm ijms~xv
+雨 45w5 6v6bubuvqv i5iv bgei bnep mgpi mnpp
+光 i3if 86bc s6pc 4fwf dfdp~4v mfmqmu~quwuwp
+影 64i4ib6b64 67i7 cbce 3ele 6iiiin6n6i cncv9v 7q4u hqku v4nc wdnl xmmv
+音 i3i7 67u7 c9de o9ne 4fwf 9jrjrv9v9j 9prp
+声 i3id 47w7 8dsd 8hshso8o ihio 8h8o8s~4v
+文 i3i8 48w8 p8mm~4v b8em~wv
+字 i3i6 5b56v6vb adqdij iiivdv 4lwl
+形 45l5 4glg 959h9q~4v h5hv v4oc wdom xmnv
+点 h3hc h7t7 8cscsm8m8c 7q4v eqfv lqnv sqwv
+線 糸33ev p3n6 j6w6wgjgj6 jbwb pgpvmv iknkht wirm qjxt
+輪 車35hv q3ic q3xb mbub jfjv jfwfwvuv nfnv sfsv jmwm
+面 44w4 i4g9 59v9vv5v59 d9dv n9nv dgng dnnn
+画 45w5 9ararp9p9a 9hrh i5ip 4c4uwuwc
+像 b33f 8b8v j3da i6r6oa eavavgegea mamg lgcm hkpk~ppov~jv lmcr mqcv vipm olxt
+源 氵35av e5x5 e5ejeq~av o5n9 i9u9ujiji9 ieue ojovlv jmgs tmws
+目 94r4rv9v94 9drd 9mrm
+口 77t7ts7s77
+体 b33f 8b8v n3nv daxa majj~cp oarj~xp ioso
+頭 34h4 59f9fh5h59 6k7q ekdq 3uht i4x4 p4o8 k8v8vqkqk8 keve kkvk nriv srxv
+尾 65t5tc6c 656g6p~3v rfbi amuk 8rwp hhhshv~mvwvws
+手 s487 6dud 4kwk i6ivdv
+心 6g4q cbcqcu~gunuqu~qp f6lc qdwn
+人 h4hl~4v hbkp~wv
+時 47d7dr4r47 4hdh o3od h8w8 fdxd fkxk sgsvov jnmr
+間 門44wv chohoscsch cmom
+秒 禾33hv p3pj l8ig t8xf wjst~hv
+今 i33g i3xg ceoe 9krkjw
+前 a3c8 q3o8 49w9 7dhdhvev 7d7v 7jhj 7php ndnp ucuvqv
+後 彳33cv m3f9kd s7ehvg kidq jltlpt~cw hnou~xw
+最 94r4rc9c94 98r8 3fxf 7f7t gfgv 7jgj 7ogo 3uhs jjvjss~iw kmpu~xw
+初 a3b7 49f93l 9g9v feaj ahfm h7w7vuqu n7np~fv
+終 糸33fv o3hd m7v7sh~gm kapi~xl nnsq kstw
+度 i3i6 56w6 565h5q~3v 9cvc e9eh p9ph ehph blrlnt~8w emku~ww
+回 55v5vv5v55 ddndnndndd
+数 a3ag 39i9 5478 f4d8 a93f a9hf ah6phv flbt~3v 2lil n3jd m8x8 u8rp~hv ldpr~xv
+何 b33f 8b8v c6x6 t6tvov ecocomemec
+同 5v55v5vvrv bbpb cgogoqcqcg
+全 i33f i3xf afqf 8msm ifiu 5uvu
+部 b3b7 37j7 698e g9ee 2fkf 5jhjhu5u5j 阝n4wv
+分 d3ba~3g m3pa~xg 8grgqukv ggfq~5v
+半 95cb r5ob i3iv 6eue 4lwl
+上 h4hu hete 4uwu
+下 46w6 h6hv hbsi
+中 69u9um6m69 i3iw
+左 49w9 f3dj~4u diui lilu auwu
+右 49w9 f3cj~3q dititvdvdi
+大 4cwc i3icip~4v ickp~wv
+小 i4ivdv 9c4o qbwn
+高 i3i7 47w7 bbpbpgbgbb 5v5kvkvvsv cooootctco
+長 94s4 949i 99r9 9drd 4iwi aiauis slmp hils~xv
+近 辶34xv u4h7 h7hfhl~dp hdxd qdqq
+遠 辶34xv n3na f6v6 daxa gduduigigd midp imisnq ujqm nkwr
+内 5v59v9vvrv i3ibim~9q iemk~ro
+外 b34f 98i8fo~3v 8gdl o3ov odxl
+横 木33fv g7x7 k3kb t3tb fbxb hfwfwphphf hkwk pbpp jrfv urxv
+向 h3e8 5v58v8vvrv cfofopcpcf
+方 i3i8 48w8 d8do~4v dgrgpujv
+場 土34er i4u4ueiei4 i9u9 fixi kidr imwmvvrv omhv smmv
+所 45h5 6agagi6i 6a6i6r~3v v4l7 l7lhlq~hv lexe sesv
+位 b33f 8b8v n3n8 e9x9 idkp tdqp dtxt
+置 64u4ub6b64 e4eb m4mb 4ewe ibii ciqiqscsci clql cpqp 6i6vwv
+見 94r4rl9l94 9ara 9frf dldr~4v mlmqmu~puwuwp
+読 言34fv o3oc h7w7 jcuc hkhgxgxk ljlr~gv rjrrru~uuxuxq
+書 85s5sc8c 49w9 8fsf 4jwj i3ij 8nsnsv8v8n 8rsr
+打 扌33ev f6x6 p6pvkv
+動 h355 39k9 5cicik5k5c 5gig b4bt 4ojo 3uks laxawurv q3qaqp~jv
+止 i4iu iete 9d9u 4uwu
+落 艹33xb 6dag 4j8m 5vap jcdk ieseol~cp ghnm~xo gqtqtwgwgq
+跳 ⻊44fv m3mjmr~gv s3srsu~vuxuxp h9kd gmki x8uc uhxl
+泳 氵35av m3p6 haoaovkv dhkhcs waqf perq~xt
+破 石36gr 皮h3xv
+消 氵35av n3nc g5i9 u5s9 fdfv fdvdvvrv fjvj fpvp
+残 35h5 953h 8bgbfl~3v 7hbl h9w8 hfwe hmxk m3ms~xvxr vmrt~hw s3v6
+開 門44wv aiqi 8nsn eienes~av mimv
+閉 門44wv ajqj kfkvgv kjar
+出 i3iu 767gtgt6 5k5uvuvk
+入 b4g4in~xv icep~4v
+作 b33f 8b8v h3cg f9x9 l9lv lgvg lnvn
+使 b33f 8b8v c7x7 fbubujfjfb n3nknr~cv flmt~xv
+計 言34fv gexe p4pv
+算 ⺮43w9 9crcrm9m9c 9frf 9jrj 4pwp cmcpcs~5w ommv
+答 ⺮43w9 ia4k iawk cjoj 9nrnrv9v9n
+戻 55v5 79t9tf7f 797g7p~3v 9lwl jfjljr~7v klnr~wv
+通 辶34xv f4t4m9 i6m9 eaer eauauqrq mamr efuf elul
+変 i3i6 46w6 e6ed~9g m6mf 995d r9vd eg6n djqjlt~5w bliu~ww
+合 i33f i3xf bdpd 8ksksv8v8k
+重 s385 49w9 8cscsl8l8c 8gsg i4iv 6quq 3vxv
+鳴 38b8bm3m38 n3l6 f6u6ufff faua f6fm fixi fmxmwvsv fqdv iqju mqnu qqst
+速 辶34xv d8x8 n3ns fcvcvjfjfc mjdr okwq
+遅 辶34xv e4v4v9e9 e4efel~cp ibke tbre gfwf hjvj fnxn oeos
+強 弓35dv n3hbua r7wd igvgvoioig odou gvwt srwv
+明 46d6dq4q46 4gdg i5ijiq~dv i5v5vvqv idvd ilvl
+暗 46d6dq4q46 4gdg p3p7 h7x7 k9le u9te ffxf ijvjvvivij ipvp
+静 45h5 49h9 3did a3ad 5h5v 5hghgvdv 5mgm 5qgq o3ja n6u6ra kbvbvm igxg kmvm pbpvlv
+白 h3e8 78t8tv7v78 7jtj
+黒 84s4se8e84 89s9 i4in 6iui 3nxn 7r4v drev lrmv srvv
+色 d35c c6o6kb 8cscsk8k icik 8c8s8v~cvvvvq
+生 b44f 9aua i3iu 8ksk 4uwu
+本 4awa i3iv iadl~4q ianl~wq bopo
+行 彳33cv g6w6 ffxf qfqvlv
+番 r375 4awa i4ih a6c9 q6o9 ha4i jawi 8ksksv8v8k 8psp ikiv
+広 i3i6 56w6 565h5q~3v jbbstr okvv
+足 94r4rd9d94 idiu iktk aj9q~4v 9pev~wv
+穴 i3i7 5c57v7vc ebel~5v mbmm~wv
+`;
+const shapes = new Map(STROKES.trim().split('\n').map(line => { const [ch, ...words] = line.split(' '); return [ch, words]; }));
+const wide = ch => /[\u2e80-\u9fff]/.test(ch);
+const step36 = c => parseInt(c, 36);
+// 1本の線を、点のならびにする
+const pen = word => {
+  const p = [...word.matchAll(/(\w)(\w)(~?)/g)].map(([, x, y, soft]) => [step36(x), step36(y), soft]), out = [p[0]];
+  for (let i = 1; i < p.length; i++) {
+    if (!p[i][2]) { out.push(p[i]); continue; }
+    const a = out.at(-1), c = p[i], n = p[i + 1], b = n[2] ? [(c[0] + n[0]) / 2, (c[1] + n[1]) / 2] : n;
+    for (let k = 1; k <= 8; k++) { const t = k / 8, r = 1 - t; out.push([0, 1].map(j => a[j] * r * r + 2 * c[j] * r * t + b[j] * t * t)); }
+  }
+  return out;
+};
+const fit = (lines, [x0, y0, x1, y1]) => {                         // 字の中に入れる字の、大きさを合わせる
+  const [xs, ys] = [0, 1].map(k => lines.flat().map(p => p[k])), a = min(...xs), b = max(...xs), c = min(...ys), d = max(...ys);
+  return lines.map(l => l.map(([x, y]) => [mix(x0, x1, (x - a) / (b - a)), mix(y0, y1, (y - c) / (d - c))]));
+};
+const trace = ch => {
+  if ('ぁぃぅぇぉっゃゅょァィゥェォッャュョ'.includes(ch)) return trace(String.fromCharCode(ch.charCodeAt(0) + 1)).map(l => l.map(([x, y]) => [x * .74 + 4.6, y * .74 + 8.4]));
+  const [base, mark] = ch.normalize('NFD');                        // 「が」は、「か」と点に分かれる
+  if (mark) return [...trace(base).map(l => l.map(([x, y]) => [x * .92, y * .95 + 1.4])), ...trace(mark === '\u3099' ? '゛' : '゜')];
+  if (!shapes.has(ch)) throw Error('形のない文字: ' + ch);
+  return shapes.get(ch).flatMap(word => /^\w/.test(word) ? [pen(word)] : fit(trace([...word][0]), [...word].slice(1).map(step36)));
+};
+// こみいった字ほど、線をほそくする
+const thick = (ch, lines) => wide(ch) ? clamp(3.15 - lines.reduce((s, l) => s + l.slice(1).reduce((q, p, i) => q + hypot(p[0] - l[i][0], p[1] - l[i][1]), 0), 0) / 185, 1.75, 2.8) : 3;
+// ボタンの文字も、同じペンで書く
+const say = (el, text) => {
+  let x = 0, d = ''; for (const ch of text) { for (const l of ch === ' ' ? [] : trace(ch)) d += 'M' + l.map(p => [p[0] + x, p[1]].map(v => round(v * 10) / 10)).join('L'); x += wide(ch) ? 36 : 18; }
+  el.innerHTML = `<span class="ear">${text.replace(/[[\] ]/g, '')}</span><svg viewBox="0 0 ${x} 36" stroke-width="2.6" aria-hidden="true"><path d="${d}"/></svg>`;
+};
+
+// ======== 文字
+
+const SELF = document.getElementById('sea').textContent.replace(/^\s*\n/, '');   // 使うのは、この文字だけ
+const LINES = SELF.trimEnd().split('\n');
+
+const view = document.getElementById('view');
+const gl = view.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' });
+const tell = text => { say(document.getElementById('note'), text); return new Promise(r => setTimeout(r)); };
+if (!gl) { tell('このブラウザでは動きません。WebGL2 が使えるブラウザで開いてください。'); throw Error('WebGL2 が使えません'); }
+gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float');
+const [ADDS, BLENDS] = ['EXT_float_blend', 'OES_texture_float_linear'].map(name => gl.getExtension(name));
+const DEEP = ADDS && BLENDS ? 'rgba32f' : 'rgba16f';               // 32ビットで足せないときは、16ビットで計算する
+const ANISO = gl.getExtension('EXT_texture_filter_anisotropic');
+
+const COMMENT = 1, GUTTER = 7, PROMPT = 8, RESULT = 9;
+const TOKEN = /(\/\/.*)|(\b(?:const|let|for|of|if|else|return|function|new|while|in|out|uniform|void|float|vec[234]|ivec2|mat[34]|int|bool|flat|layout|sampler2D|sampler2DArray)\b)|('(?:[^'\\]|\\.)*')|(\b\d[\w.]*|\.\d+)|([A-Za-z_$][\w$]*(?=\())|([A-Za-z_$][\w$]*)|(\S)/g;
+const KINDS = [COMMENT, 2, 3, 4, 5, 0, 6];
+
+const plates = new Map([[' ', 0]]);        // 文字 → 何番めの形か
+const PLATES = min(gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS), 1024);
+const plate = key => {
+  if (!plates.has(key)) { if (plates.size >= PLATES) return 1 + key.codePointAt(0) % 90; plates.set(key, plates.size); }
+  return plates.get(key);
+};
+// 文字をます目に分ける。大きい文字は、左と右の2つで1字
+const cells = (text, kind = 0) => [...text].flatMap(ch =>
+  ch === ' ' ? [[0, kind]] : wide(ch) ? [[plate(ch + '<'), kind], [plate(ch + '>'), kind]] : [[plate(ch), kind]]);
+const paint = line => {
+  const out = []; let at = 0;
+  for (const m of line.matchAll(TOKEN)) {
+    out.push(...cells(line.slice(at, m.index)), ...cells(m[0], KINDS[m.slice(1).findIndex(Boolean)]));
+    at = m.index + m[0].length;
+  }
+  return out;
+};
+
+// 最初の画面。左がこのコードの1行めから、右がしぶきの計算、下が打ちこむ場所
+const COMMAND = cells('sea.wake()'), ANSWER = [...cells('← ', GUTTER), ...cells('鯨 1頭', RESULT)];
+const SAID = CUE.flat + 1.6;               // 答えが出る時
+const CURSOR = plate('_'), TYPED = { row: 33, col: 4 };
+const page = Array.from({ length: PAGE.rows }, () => Array.from({ length: PAGE.cols }, () => [0, 0]));
+{
+  const put = (r, c, list, end = PAGE.cols) => list.forEach((v, i) => { if (c + i < end) page[r][c + i] = v; });
+  const from = LINES.findIndex(l => l.startsWith('//: ')) + 1;
+  for (let i = 0; i < 26; i++) {
+    put(i + 1, 1, cells(String(i + 1).padStart(3), GUTTER)); put(i + 1, 6, paint(LINES[i] ?? ''), 62);
+    put(i + 1, 62, cells('|', GUTTER));
+    put(i + 1, 63, cells(String(from + i + 1).padStart(4), GUTTER)); put(i + 1, 69, paint(LINES[from + i] ?? ''), 127);
+  }
+  put(28, 0, cells('-'.repeat(PAGE.cols), GUTTER));
+  put(30, 2, [...cells('sea.js', 5), ...cells(`   ${LINES.length.toLocaleString('en')}行`, COMMENT)]);
+  put(31, 2, cells('画像 0   音源 0   3Dモデル 0   フォント 0', COMMENT));
+  put(TYPED.row, TYPED.col - 2, [...cells('> ', PROMPT), ...COMMAND]);
+}
+
+// 全部の行を、1本につなげる。前の半分はそのまま、後ろの半分は、あいだをつめて
+const RIVER = { w: 512, h: 0, cells: [] };
+const begins = [false, true].map(tight => LINES.map(line => {
+  const at = RIVER.cells.length; if (line.trim()) RIVER.cells.push(...paint(line.trim().replace(/\s+/g, ' ')).filter(([k]) => k || !tight), ...(tight ? [] : [[0, 0]])); return at;
+}));
+const LOOSE = begins[1][0]; RIVER.h = ceil(RIVER.cells.length / RIVER.w);
+// 海は海のコード、月は月のコード、鯨は鯨のコードの文字で作る。そのはじまりと、長さ
+const chapter = (name, tight = true) => {
+  const rule = line => line.startsWith('// ====='), a = LINES.findIndex(l => rule(l) && l.endsWith(' ' + name)), b = LINES.findIndex((l, i) => i > a && rule(l));
+  if (a < 0) throw Error('見つからない: ' + name); const at = begins[+tight]; return `ivec2(${at[a]}, ${at[b] - at[a]})`;
+};
+
+// ======== WebGL
+
+const f1 = x => Number.isInteger(x) ? x + '.' : String(x);
+const HEAD = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+precision highp sampler2DArray;
+const vec2 CELL = vec2(${f1(CELL.w)}, ${f1(CELL.h)}), PAGE = vec2(${f1(PAGE.cols)}, ${f1(PAGE.rows)});
+const float GRAVITY = ${f1(GRAVITY)};
+`;
+
+const SETTER = {
+  [gl.FLOAT]: at => v => v.length ? gl.uniform1fv(at, v) : gl.uniform1f(at, v),
+  [gl.FLOAT_VEC2]: at => v => gl.uniform2fv(at, v), [gl.FLOAT_VEC3]: at => v => gl.uniform3fv(at, v),
+  [gl.FLOAT_VEC4]: at => v => gl.uniform4fv(at, v), [gl.FLOAT_MAT4]: at => v => gl.uniformMatrix4fv(at, false, v),
+  [gl.INT]: at => v => gl.uniform1i(at, v),
+};
+function program(vs, fs) {
+  const p = gl.createProgram();
+  const parts = [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]].map(([type, src]) => {
+    const s = gl.createShader(type); gl.shaderSource(s, HEAD + src); gl.compileShader(s); gl.attachShader(p, s); return s;
+  });
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(parts.map(s => gl.getShaderInfoLog(s)).join('\n') + gl.getProgramInfoLog(p));
+  const slot = {}; let unitNo = 0;
+  for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) {
+    const { name, type } = gl.getActiveUniform(p, i), at = gl.getUniformLocation(p, name), key = name.replace('[0]', '');
+    if (SETTER[type]) slot[key] = SETTER[type](at);
+    else {
+      const n = unitNo++, kind = type === gl.SAMPLER_2D_ARRAY ? gl.TEXTURE_2D_ARRAY : gl.TEXTURE_2D;
+      slot[key] = v => { gl.activeTexture(gl.TEXTURE0 + n); gl.bindTexture(kind, v); gl.uniform1i(at, n); };
+    }
+  }
+  return { p, slot };
+}
+function use({ p, slot }, ...values) {
+  gl.useProgram(p);
+  for (const v of values) for (const k in v) slot[k]?.(v[k]);
+}
+function texture(w, h, format, data = null, { filter = gl.LINEAR, wrap = gl.CLAMP_TO_EDGE, mips = false } = {}) {
+  const [inner, outer, type] = {
+    rgba8: [gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE], rgba16f: [gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT], rgba32f: [gl.RGBA32F, gl.RGBA, gl.FLOAT],
+  }[format];
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texStorage2D(gl.TEXTURE_2D, mips ? floor(log2(max(w, h))) + 1 : 1, inner, w, h);
+  if (data) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, outer, type, data);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mips ? gl.LINEAR_MIPMAP_LINEAR : filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+  return Object.assign(t, { w, h, outer, type });
+}
+function canvasOf(textures, { depth = false } = {}) {        // 書きこめる画面
+  const f = gl.createFramebuffer(), { w, h } = textures[0]; gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+  textures.forEach((t, i) => gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, t, 0));
+  gl.drawBuffers(textures.map((_, i) => gl.COLOR_ATTACHMENT0 + i));
+  let d = null;
+  if (depth) {
+    d = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, d); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT32F, w, h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, d);
+  }
+  return { f, w, h, t: textures, free() { textures.forEach(t => gl.deleteTexture(t)); gl.deleteRenderbuffer(d); gl.deleteFramebuffer(f); } };
+}
+const into = c => { gl.bindFramebuffer(gl.FRAMEBUFFER, c ? c.f : null); gl.viewport(0, 0, c ? c.w : view.width, c ? c.h : view.height); };
+function mesh(attributes, index) {                            // attributes: [何番め, いくつずつ, 数, 1なら1つごと]
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  const buffers = new Map();
+  for (const [at, size, data, each = 0, stride = 0, offset = 0] of attributes) {
+    if (!buffers.has(data)) { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); buffers.set(data, b); }
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffers.get(data));
+    gl.enableVertexAttribArray(at); gl.vertexAttribPointer(at, size, gl.FLOAT, false, stride * 4, offset * 4); gl.vertexAttribDivisor(at, each);
+  }
+  if (index) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, index, gl.STATIC_DRAW); }
+  gl.bindVertexArray(null);
+  return { vao, count: index?.length };
+}
+const blank = gl.createVertexArray();
+const cover = () => { gl.bindVertexArray(blank); gl.drawArrays(gl.TRIANGLES, 0, 3); };
+const FULL = `out vec2 vUv; void main() { vUv = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.; gl_Position = vec4(vUv * 2. - 1., 1., 1.); }`;
+
+// -------- 文字の見本
+// 1字ずつ、「線までの近さ」の画面にしておく。どれだけ近づいても、形がぼけない
+const spots = [], weight = [], glyphs = gl.createTexture();        // 文字ごとの、線の上の点と、明るさ
+{
+  const w = 64, h = 128, UNIT = h / 36, REACH = 16, rnd = random(11), near = new Float32Array(w * h), out = new Uint8Array(w * h * 2);
+  await tell('文字を書いています…');
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, glyphs);
+  gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 8, gl.RG8, w, h, plates.size);
+  for (const [key, layer] of plates) {
+    const ch = [...key][0], lines = ch === ' ' ? [] : trace(ch), half = thick(ch, lines) * UNIT / 2, left = key.length > 1 && key.endsWith('>') ? w : 0, R = half + REACH;
+    near.fill(1e9);
+    for (const line of lines) for (let i = 1; i < line.length; i++) {
+      const ax = line[i - 1][0] * UNIT - left, ay = line[i - 1][1] * UNIT, bx = line[i][0] * UNIT - left, by = line[i][1] * UNIT, dx = bx - ax, dy = by - ay, long = dx * dx + dy * dy || 1;
+      const x0 = max(floor(min(ax, bx) - R), 0), x1 = min(max(ax, bx) + R, w), y1 = min(max(ay, by) + R, h);
+      for (let y = max(floor(min(ay, by) - R), 0); y < y1; y++) for (let x = x0; x < x1; x++) {
+        const px = x + .5 - ax, py = y + .5 - ay, k = clamp((px * dx + py * dy) / long), d = (px - dx * k) ** 2 + (py - dy * k) ** 2;
+        if (d < near[y * w + x]) near[y * w + x] = d;
+      }
+    }
+    const ink = []; let sum = 0;
+    for (let i = 0; i < w * h; i++) {
+      const d = half - sqrt(near[i]), a = clamp(d + .5); sum += a; out[i * 2] = a * 255; out[i * 2 + 1] = clamp(.5 + d / REACH / 2) * 255;
+      if (d > 1.5) ink.push([(i % w + .5) / w, (floor(i / w) + .5) / h]);
+    }
+    weight[layer] = sum / w / h; spots[layer] = new Float32Array(ink.length ? 128 : 0);
+    for (let i = 0; i < spots[layer].length; i += 2) { const p = ink[floor(rnd() * ink.length)]; spots[layer][i] = p[0]; spots[layer][i + 1] = p[1]; }
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, w, h, 1, gl.RG, gl.UNSIGNED_BYTE, out);
+  }
+  gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  if (ANISO) gl.texParameterf(gl.TEXTURE_2D_ARRAY, ANISO.TEXTURE_MAX_ANISOTROPY_EXT, 16);
+}
+const pack = list => { const b = new Uint8Array(list.length * 4); list.forEach(([l, k, m = 0], i) => b.set([l & 255, l >> 8, k, m], i * 4)); return b; };
+const NEAR = { filter: gl.NEAREST };
+const river = texture(RIVER.w, RIVER.h, 'rgba8', pack(Array.from({ length: RIVER.w * RIVER.h }, (_, i) => RIVER.cells[i] ?? [0, 0])), NEAR);
+const pageTex = texture(PAGE.cols, PAGE.rows, 'rgba8', null, NEAR);
+
+// ======== 光
+
+const tone = `vec3 tone(vec3 x) { return clamp(x * (2.51 * x + .03) / (x * (2.43 * x + .59) + .14), 0., 1.); }`;
+const light = hex => [1, 3, 5].map(i => { const v = parseInt(hex.slice(i, i + 2), 16) / 255; return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; });
+const INK = ['#c9d6e6', '#86a0bc', '#f0957f', '#efc987', '#8fe3cf', '#a0c4f6', '#8094ab', '#40516a', '#8fe3cf', '#ffffff'].map(light).flat();
+const MOON = unit([.02, .128, -1]), MOON_SIZE = 7.2 * RAD;
+
+// ページに戻る波。画面の外から、打ちこんだ場所へ向かって閉じていく
+const FOLD = `float folded(vec2 q) { return uFlat <= 0. ? 0. : smoothstep(0., 14., length((q - vec2(${f1(TYPED.col + 10)}, ${f1(TYPED.row + .5)})) * vec2(.5, 1.)) - 82. + uFlat * 96.); }`;
+const WORLD = `
+uniform mat4 uVP, uFrame;                 // 今のカメラと、最後に「読める」カメラ
+uniform vec3 uEye, uMoon, uInk[10];
+uniform float uFlat, uMatch, uFlash, uTime, uSharp, uMoonSize, uMean;
+uniform sampler2DArray uGlyph;
+uniform sampler2D uRiver, uPage;
+const vec3 MOONLIGHT = vec3(1., .80, .56), MINT = vec3(.20, 1., .78); const float SKY = 6.;
+
+float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+vec3 hash3(float n) { vec3 q = fract(vec3(n) * vec3(.1031, .1030, .0973)); q += dot(q, q.yzx + 33.33); return fract((q.xxy + q.yzz) * q.zyx); }
+float noise(vec2 p) {
+  vec2 i = floor(p), f = p - i; f *= f * (3. - 2. * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1)), f.x), f.y);
+}
+float fbm(vec2 p) { float s = 0., a = .5; for (int i = 0; i < 5; i++) { s += a * noise(p); p = p * mat2(1.6, 1.2, -1.2, 1.6) + 7.; a *= .5; } return s; }
+
+// 夜の明るさ。文字の色を作るのに使う
+vec3 sky(vec3 d) {
+  float h = max(d.y, 0.), m = max(dot(d, uMoon), 0.);
+  vec3 c = mix(vec3(.0125, .036, .052), vec3(.0014, .0042, .0105), 1. - exp(-h * 4.2));
+  return c + MOONLIGHT * vec3(1., .86, .74) * (.018 * pow(m, 7.) + .05 * pow(m, 46.) + .13 * pow(m, 420.)) * exp(-h * 2.4);
+}
+// 文字を1つ書く。近ければ形から、遠ければ明るさから
+float ink(float layer, vec2 uv, vec2 dx, vec2 dy, float fat) {
+  if (layer < .5) return 0.;
+  const vec2 S = vec2(64., 128.);
+  vec2 t = textureGrad(uGlyph, vec3(uv, layer), dx * uSharp, dy * uSharp).rg;
+  float px = max(length(dx * S), length(dy * S)) * uSharp;
+  return mix(clamp(((t.g - .5) * 16. + fat) / max(px, .02) + .5, 0., 1.), t.r, smoothstep(2., 5., px));
+}
+vec3 cell(sampler2D t, ivec2 i) { vec4 v = floor(texelFetch(t, i, 0) * 255. + .5); return vec3(v.r + v.g * 256., v.b, v.a); }
+// 最後のカメラから見たときの、ページの上の位置
+vec2 pageAt(vec4 w) { vec4 h = uFrame * w; return (h.xy / h.w * vec2(.5, -.5) + .5) * PAGE; }
+${FOLD}
+// コードの part の所を、1行 row 字で読む
+vec3 from(ivec2 part, vec2 id, int row) { int i = int(id.y) * row + int(id.x); i = part.x + (i % part.y + part.y) % part.y; return cell(uRiver, ivec2(i % ${RIVER.w}, i / ${RIVER.w})); }
+`;
+const PRINT = WORLD + `
+uniform sampler2D uSonar; uniform vec4 uSonarBox; uniform float uUnder;
+// 最後のカメラから見て、画面のます目にぴったり重なる文字。それが海でも、鯨でも、夜空でも
+float settled = 0.; vec3 below = vec3(0.);
+vec4 frameInk(vec4 w, out vec3 info) {
+  vec2 q = pageAt(w), dx = dFdx(q), dy = dFdy(q), id = floor(q); info = vec3(0.); settled = folded(q);
+  if ((uFrame * w).w <= 0. || any(lessThan(id, vec2(0.))) || any(greaterThanEqual(id, PAGE))) return vec4(0.);
+  info = cell(uPage, ivec2(id)); vec4 c = vec4(uInk[int(info.y)] * (1. + 5. * settled * (1. - settled)), ink(info.x, q - id, dx, dy, 0.));
+  if (uUnder > 0.) {                                                 // たいらなページの下を、鯨が泳ぐ。通るところだけ、文字が光る
+    vec2 m = q * 4., n = floor(m), at = ((n + .5) / 4. - PAGE * .5) * CELL * 2.4; vec4 s = uUnder * textureLod(uSonar, (at - uSonarBox.xy) / uSonarBox.zw + .5, 0.);
+    below = MINT * s.a * (.30 + .85 * s.r) * ink(from(${chapter('鯨')}, n, 480).x, m - n, dx * 4., dy * 4., .8) * (1. - .92 * ink(info.x, q - id, dx, dy, 13.));
+    c.rgb = mix(c.rgb, vec3(1.1, 1.2, 1.25), uUnder * textureLod(uSonar, ((q - PAGE * .5) * CELL * 2.4 - uSonarBox.xy) / uSonarBox.zw + .5, 0.).a);
+  }
+  return c;
+}
+`;
+
+// ======== 海
+// 長さも向きもちがう波を、48本ずつ重ねる
+const WAVE = 256, SPAN = [64, 17];
+const waveMaps = SPAN.map(() => canvasOf([0, 1].map(() => texture(WAVE, WAVE, 'rgba16f', null, { wrap: gl.REPEAT, mips: true }))));
+const swell = SPAN.map((L, n) => {
+  const rnd = random(5 + n * 3), list = [];
+  while (list.length < 48) {
+    const len = n ? mix(1.1, 7.5, rnd() ** 1.6) : mix(8, 34, rnd() ** 1.3), k = L / len;
+    const a = PI / 2 + .38 + (rnd() + rnd() + rnd() - 1.5) * (n ? 1.5 : .9);
+    const x = round(cos(a) * k), z = round(sin(a) * k), r = hypot(x, z); if (!r) continue;
+    list.push({ kx: x * TAU / L, kz: z * TAU / L, a: L / r * (n ? .0036 : .0060) * mix(.5, 1.3, rnd()), p: rnd() * TAU, w: sqrt(GRAVITY * r * TAU / L) });
+  }
+  return list;
+});
+const waveP = program(FULL, `
+uniform vec4 uWave[48]; uniform float uSpan;
+layout(location = 0) out vec4 oMove; layout(location = 1) out vec4 oTilt;
+void main() {
+  vec2 x = gl_FragCoord.xy / ${f1(WAVE)} * uSpan; vec4 m = vec4(0.), t = vec4(0.);
+  for (int i = 0; i < 48; i++) {
+    vec2 k = uWave[i].xy, d = k / length(k); float a = uWave[i].z, p = dot(k, x) - uWave[i].w, s = sin(p) * a, c = cos(p) * a;
+    m += vec4(-d.x * s, c, -d.y * s, -d.x * k.y * c);
+    t += vec4(-k * s, -d * k * c);
+  }
+  oMove = m; oTilt = t;
+}`);
+
+const SURFACE = `
+uniform sampler2D uMoveA, uTiltA, uMoveB, uTiltB;
+uniform float uSwell, uWet;               // 波の高さ、水がとどいた所
+uniform vec2 uCursor, uSpot, uHole; uniform float uTorn, uShade;                // 落ちた場所、跳ぶ場所、破れた穴の広さ、鯨の影
+uniform vec4 uRing[3], uBlast;            // 波の輪 (位置 高さ はば 数)、鯨がもちあげる水 (まんなか 輪 輪の大きさ 輪のはば)
+float lift(vec2 p) {
+  float r = distance(p, uCursor), q = distance(p, uSpot), h = 0.;
+  for (int i = 0; i < 3; i++) { float x = r - uRing[i].x; h += uRing[i].y * exp(-x * x / uRing[i].z) * cos(x * uRing[i].w); }
+  float k = q - uBlast.z;
+  return h + uBlast.x * exp(-q * q / 16.) + uBlast.y * exp(-k * k / uBlast.w) * (.8 + .4 * noise(p * .9)) - uBlast.y * .55 * exp(-q * q / (.6 * uBlast.z * uBlast.z + 1.));
+}
+vec3 surface(vec2 p, float px, out vec2 tilt, out float fold) {
+  float a = log2(max(px * ${f1(WAVE)} / ${f1(SPAN[0])}, 1.)), b = log2(max(px * ${f1(WAVE)} / ${f1(SPAN[1])}, 1.));
+  float k = uSwell * smoothstep(0., 14., uWet - distance(p, uCursor));
+  vec4 m = (textureLod(uMoveA, p / ${f1(SPAN[0])}, a) + textureLod(uMoveB, p / ${f1(SPAN[1])}, b)) * k;
+  vec4 t = (textureLod(uTiltA, p / ${f1(SPAN[0])}, a) + textureLod(uTiltB, p / ${f1(SPAN[1])}, b)) * k;
+  float h = lift(p); const float e = .07;
+  tilt = (t.xy + vec2(lift(p + vec2(e, 0.)) - h, lift(p + vec2(0., e)) - h) / e) / max(1. + t.zw, .35);
+  fold = (1. + t.z) * (1. + t.w) - m.w * m.w;
+  return vec3(m.x, m.y + h, m.z);
+}`;
+
+const seaP = program(WORLD + SURFACE + `
+layout(location = 0) in vec2 aAt;
+uniform vec2 uCenter, uFan, uReach;       // まんなか、向きと広さ、いちばん近い輪と遠い輪
+out vec2 vP; out vec3 vW;
+void main() {
+  float r = uReach.x * (exp(aAt.x * log(uReach.y / uReach.x + 1.)) - 1.), a = uFan.x + (aAt.y * 2. - 1.) * uFan.y;
+  vP = uCenter + r * vec2(sin(a), -cos(a));
+  vec2 t; float f; vec3 d = surface(vP, r * .006, t, f);
+  vW = vec3(vP.x + d.x, d.y, vP.y + d.z);
+  gl_Position = uVP * vec4(vW, 1.);
+}`, PRINT + SURFACE + `
+in vec2 vP; in vec3 vW; out vec4 o;
+uniform float uProject, uProbe, uHush, uGlow, uFoam;
+uniform sampler2D uMirror; uniform vec2 uSize;
+void main() {
+  if (uProbe > .5) { o = vec4(distance(uEye, vW), 0., 0., 1.); return; }
+  vec2 q = vP / CELL, dx = dFdx(q), dy = dFdy(q), id = floor(q), c = (id + .5) * CELL;
+  float per = max(length(dx), length(dy)), far = smoothstep(.5, 1.8, per);           // 1つの点に入る文字の数
+  // どの文字か
+  vec2 g = id + PAGE * .5; bool on = all(greaterThanEqual(g, vec2(0.))) && all(lessThan(g, PAGE));
+  float reach = max(uWet - distance(c, uCursor), uTorn - distance(c, uHole)), wet = smoothstep(0., 2.6, reach + hash(id) * 1.6 - 1.6), lit = smoothstep(-1., 7., reach);
+  vec3 mine = on ? cell(uPage, ivec2(g)) : vec3(0.), other = from(${chapter('海', false)}, id, 512); bool own = mine.x > .5;
+  vec3 letter = own ? mine : other;
+  float a = ink(letter.x, q - id, dx, dy, mix(0., .9, lit)) * (own ? 1. : wet);
+  a = mix(a, uMean * wet, far);
+  // 文字1つに、かたむき1つ。文字が、水面のうろこになる
+  vec2 s = mix(c, vP, far), tilt; float fold;
+  vec3 d = surface(s, max(per * CELL.y * uSharp, .02), tilt, fold);
+  vec3 r3 = hash3(id.x * 7.31 + id.y * 113.7) - .5;
+  float shimmer = sin(uTime * (1.5 + 3. * abs(r3.x)) + r3.y * 40.);
+  vec3 V = normalize(uEye - vW), N = normalize(vec3(-tilt.x, 1., -tilt.y));
+  vec3 Nc = normalize(N + (r3 * .16 + r3.yzx * .07 * shimmer) * (1. - far * .5));
+  float fres = .035 + .965 * pow(1. - max(dot(Nc, V), 0.), 5.);
+  vec3 R = reflect(-V, Nc); R.y = abs(R.y) + .01; R = normalize(R);
+  float m = dot(R, uMoon), disc = smoothstep(cos(uMoonSize * 1.5), cos(uMoonSize * .7), m), halo = pow(max(m, 0.), 90.);
+  vec3 env = sky(R);
+  // 水にうつる鯨
+  vec4 ghost = texture(uMirror, gl_FragCoord.xy / uSize + vec2(N.x * .10, abs(N.z) * .16)); disc *= 1. - ghost.a; halo *= 1. - ghost.a * .8;
+  // 白い波
+  float crest = smoothstep(.62, .18, fold) * uSwell, q2 = distance(c, uSpot);
+  float foam = clamp(crest * .75 + uFoam * smoothstep(uBlast.z + 2.6, uBlast.z * .3, q2) * smoothstep(.35, .75, fbm(c * .55 + r3.xy * .5)), 0., 1.);
+  // 水の下を泳ぐ光
+  vec2 u = (c + N.xz * .9 - uSonarBox.xy) / uSonarBox.zw + .5;
+  vec4 son = textureLod(uSonar, u, 1.5) * step(abs(u.x - .5), .5) * step(abs(u.y - .5), .5);
+  float under = son.r * uGlow * (.72 + .5 * r3.z + .28 * shimmer) + uHush * exp(-q2 * q2 / 26.) * (.6 + .6 * r3.z + .3 * shimmer);
+  float moonward = max(dot(N, normalize(uMoon + vec3(0., .35, 0.))), 0.);
+  vec3 tint = mix(uInk[int(letter.y)], vec3(.34, .62, .90), .82);
+  vec3 type = tint * (.13 + .40 * pow(moonward, 3.) + .13 * max(d.y, 0.)) + env * (1. + fres * 3.4)
+    + MOONLIGHT * (disc * (.5 + 6.5 * fres) + halo * (.12 + 1.1 * fres)) + vec3(.80, .92, 1.) * foam * .8 + MINT * under * 1.3 + ghost.rgb * fres * 1.6;
+  // 最後のカメラの文字に、すこしずつ入れかわる
+  vec3 info; vec4 fr = frameInk(vec4(vW, 1.), info); float turn = smoothstep(0., .12, uProject * 1.12 - hash(id + 3.)), keep = max(step(info.z, .5), step(.999, settled));
+  vec3 col = mix(type * a * (1. - .82 * turn), fr.rgb * (.34 + .5 * moonward) + MOONLIGHT * disc * .3, fr.a * turn * keep);
+  // まだ水のない所は、ただのページ
+  vec3 plain = uInk[int(letter.y)] * a * (1. - uShade * textureLod(uSonar, u, 5.).a) + MINT * under * a * .6;
+  col = mix(plain, col, lit);
+  float fog = 1. - exp(-pow(distance(uEye, vW) / 620., 1.6));
+  col = mix(col, sky(normalize(vec3(vW.x - uEye.x, 0.01, vW.z - uEye.z))) * uMean * SKY * .55 * (1. - .8 * uProject), fog * lit);
+  col = mix(col, fr.rgb * (1. + uFlash), fr.a * keep * uMatch);
+  col = mix(col, mix(below, fr.rgb, fr.a * keep), settled);
+  o = vec4(col, 1.);
+}`);
+
+// ======== 月
+const maria = [[33, -16, 19, 1], [28, 18, 11, 1], [8, 31, 14.5, 1], [17, 59, 8, 1], [-8, 51, 12, .8], [-15, 35, 6, .8], [-21, -17, 11.5, .8], [-24, -39, 7, .95],
+  [22, -55, 17, .85], [4, -48, 14, .8], [57, -25, 6, .5], [58, 0, 6, .5], [56, 26, 5, .5], [13, 4, 5, .7], [-10, -23, 7, .8], [7, -31, 9, .7]];
+const onDisc = ([lat, lon, r, k]) => {
+  const a = lat * RAD, b = lon * RAD, x = cos(a) * sin(b), y = sin(a), t = 52 * RAD;       // のぼる月は、左にかたむいている
+  return [x * cos(t) - y * sin(t), x * sin(t) + y * cos(t), r * RAD, k];
+};
+const MOONCODE = `
+uniform vec4 uMaria[16], uRays[4];
+float face(vec2 p) {                      // 月の明るさ。黒い「海」は、本ものの月と同じ位置にある
+  vec3 n = vec3(p, sqrt(max(1. - dot(p, p), 0.))); float dark = 0., w = fbm(p * 7. + 3.) - .5, bright = 0.;
+  for (int i = 0; i < 16; i++) {
+    vec3 c = vec3(uMaria[i].xy, sqrt(max(1. - dot(uMaria[i].xy, uMaria[i].xy), 0.)));
+    dark = max(dark, uMaria[i].w * smoothstep(uMaria[i].z * 1.18, uMaria[i].z * .80, acos(clamp(dot(n, c), -1., 1.)) + w * .16));
+  }
+  for (int i = 0; i < 4; i++) {
+    vec3 c = vec3(uRays[i].xy, sqrt(max(1. - dot(uRays[i].xy, uRays[i].xy), 0.))); float r = acos(clamp(dot(n, c), -1., 1.)), b = atan(p.y - c.y, p.x - c.x);
+    bright += uRays[i].w * (exp(-r * r / (uRays[i].z * uRays[i].z)) + .35 * exp(-r * 3.2) * smoothstep(.45, .9, noise(vec2(b * 5., 3. * float(i)))));
+  }
+  return clamp((.92 - .50 * dark + .20 * w) * (.62 + .38 * n.z) + bright * .30, 0., 1.3);
+}
+// 月は、文字をまいたボール。d の方に見える文字の明るさ
+vec4 moon(vec3 d) {
+  vec3 X = normalize(cross(uMoon, vec3(0., 1., 0.))), Y = cross(X, uMoon); float z = dot(d, uMoon);
+  vec2 p = vec2(dot(d, X), dot(d, Y)) / max(z, .01) / tan(uMoonSize); float r = length(p), e = fwidth(r), y = clamp(p.y, -1., 1.), w = sqrt(max(1. - y * y, 1e-4));
+  vec2 q = vec2(asin(clamp(p.x / w, -1., 1.)), asin(y) * -.6) * 34., dx = dFdx(q), dy = dFdy(q), id = floor(q), c = (id + .5) / 34.; c.y /= -.6;
+  if (z < 0. || r > 1.02) return vec4(0.);
+  float per = max(length(dx), length(dy)), f = face(vec2(sin(c.x) * cos(c.y), sin(c.y))), a = ink(from(${chapter('月')}, id, 160).x, (q - id) * vec2(1., .82) + vec2(0., .11), dx * vec2(1., .82), dy * vec2(1., .82), .8);
+  return vec4(mix(vec3(1., .55, .26), vec3(1., .86, .66), smoothstep(-1.1, .5, p.y)) * f * f * f * 5.4 * mix(a, uMean * 1.35, smoothstep(.5, 1.8, per)), smoothstep(1. + e * .5, 1. - e * .5, r));
+}`;
+
+// ======== 空
+// 空も文字。月の光があたる所だけ、うっすら見える
+const HEAVEN = `
+vec3 heaven(vec3 d, float many) {         // many は、文字の数
+  vec2 q = vec2(atan(d.x, -d.z), -asin(clamp(d.y, -1., 1.)) * .5) * many, dx = dFdx(q), dy = dFdy(q), id = floor(q), c = (id + .5) / many; c.y *= -2.;
+  if (max(abs(dx.x), abs(dy.x)) > 50.) return vec3(0.);
+  vec3 D = vec3(sin(c.x) * cos(c.y), sin(c.y), -cos(c.x) * cos(c.y)); float cloud = smoothstep(.44, .76, fbm(vec2(c.x * 3.2 + uTime * .006, c.y * 13.) + 5.)), m = max(dot(D, uMoon), 0.);
+  return ink(from(${chapter('空', false)}, id, 900).x, q - id, dx, dy, .6) * (sky(D) * SKY * (.14 + 1.3 * cloud) + MOONLIGHT * cloud * (.10 * pow(m, 40.) + .02 * pow(m, 6.)));
+}`;
+const skyP = program(`
+uniform mat4 uBack; uniform vec3 uLens; out vec3 vDir;
+void main() { vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4. - 1.; vec4 w = uBack * vec4(p, 1., 1.); vDir = w.xyz / w.w - uLens; gl_Position = vec4(p, 1., 1.); }`, PRINT + MOONCODE + HEAVEN + `
+in vec3 vDir; out vec4 o; uniform float uProject;
+void main() {
+  vec3 d = normalize(vDir), c = heaven(d, 300.) * (1. - .85 * uProject); vec4 m = moon(d); c = mix(c, m.rgb, m.a);
+  vec3 info; vec4 fr = frameInk(vec4(d, 0.), info); float keep = max(step(info.z, .5), step(.999, settled));
+  float tw = .75 + .25 * sin(uTime * 2. + hash(floor(info.xy) + floor(d.xy * 90.)) * 40.);
+  c = mix(c, mix(mix(fr.rgb, vec3(.7, .82, 1.), .4) * .42 * tw, fr.rgb * (1. + uFlash), uMatch), fr.a * keep);
+  c = mix(c, mix(below, fr.rgb, fr.a * keep), settled);
+  o = vec4(c, 1.);
+}`);
+
+// 星も文字。* と + と . を、夜空にまく
+const starP = program(WORLD + `
+layout(location = 0) in vec2 aQuad; layout(location = 1) in vec4 aStar; layout(location = 2) in vec2 aKind;
+out vec2 vQ; flat out float vLayer; out vec3 vCol;
+void main() {
+  vec3 d = aStar.xyz, x = normalize(cross(d, vec3(0., 1., 0.))), y = cross(x, d);
+  vQ = aQuad * vec2(1., -1.) + .5; vLayer = aKind.x;
+  float tw = .6 + .4 * sin(uTime * (1. + 3. * aKind.y) + aKind.y * 90.);
+  vCol = mix(vec3(.62, .78, 1.), vec3(1., .86, .7), step(.8, aKind.y)) * aStar.w * tw * smoothstep(.0, .16, d.y) * (1. - folded(pageAt(vec4(d, 0.))));
+  gl_Position = uVP * vec4(uEye + (d + (x * aQuad.x * .5 + y * aQuad.y) * mix(.010, .020, aStar.w)) * 900., 1.);
+}`, WORLD + `
+in vec2 vQ; flat in float vLayer; in vec3 vCol; out vec4 o;
+void main() { o = vec4(vCol * ink(vLayer, vQ, dFdx(vQ), dFdy(vQ), .5), 0.); }`);
+const QUAD = new Float32Array([-.5, -.5, .5, -.5, -.5, .5, .5, .5]);
+const stars = (() => {
+  const rnd = random(21), at = [], kind = [];
+  while (at.length < 1500 * 4) {
+    const a = rnd() * TAU, y = rnd() ** 1.3, r = sqrt(1 - y * y), d = [sin(a) * r, y, -cos(a) * r];
+    if (dot(d, MOON) > cos(16 * RAD) || (d[2] > .55 && y < .62)) continue;
+    at.push(...d, .15 + .85 * rnd() ** 5); kind.push(plate('.+*\'·,'.split('')[floor(rnd() ** 1.5 * 6)]), rnd());
+  }
+  return { ...mesh([[0, 2, QUAD], [1, 4, new Float32Array(at), 1], [2, 2, new Float32Array(kind), 1]]), n: kind.length / 2 };
+})();
+
+// ======== カメラ
+
+function basis(yaw, pitch, roll = 0) {
+  const f = [-sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch)], r0 = [cos(yaw), 0, -sin(yaw)], u0 = cross(r0, f);
+  return { f, r: add(scale(r0, cos(roll)), u0, sin(roll)), u: add(scale(u0, cos(roll)), r0, -sin(roll)) };
+}
+const toward = v => { v = unit(v); return [atan2(-v[0], -v[2]), asin(v[1])]; };
+const times = (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) o[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k]; return o; };
+function lens({ eye, dir: { f, r, u }, fov }, aspect, { shift = [0, 0], zoom = 1, slip = [0, 0], focus = 10 } = {}) {
+  const v = min(1, aspect * 9 / 16), ty = tan(fov * RAD / 2) / v, tx = ty * aspect, n = .08, far = 4000;       // 横のせまい画面でも、ページは全部入る
+  const e = add(add(eye, r, slip[0]), u, slip[1]);
+  const V = [r[0], u[0], -f[0], 0, r[1], u[1], -f[1], 0, r[2], u[2], -f[2], 0, -dot(r, e), -dot(u, e), dot(f, e), 1];
+  const P = [zoom / tx, 0, 0, 0, 0, zoom / ty, 0, 0, -zoom * slip[0] / focus / tx - shift[0], -zoom * slip[1] / focus / ty - shift[1], -(far + n) / (far - n), -1, 0, 0, -2 * far * n / (far - n), 0];
+  return { vp: times(P, V), eye: e, tx, ty };
+}
+function inverse(m) {
+  const s = [], o = new Float32Array(16), a = [...m];
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
+    const k = []; for (let c = 0; c < 4; c++) if (c !== i) for (let r = 0; r < 4; r++) if (r !== j) k.push(a[c * 4 + r]);
+    s.push(((i + j) % 2 ? -1 : 1) * (k[0] * (k[4] * k[8] - k[5] * k[7]) - k[1] * (k[3] * k[8] - k[5] * k[6]) + k[2] * (k[3] * k[7] - k[4] * k[6])));
+  }
+  const det = a[0] * s[0] + a[1] * s[1] + a[2] * s[2] + a[3] * s[3];
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) o[j * 4 + i] = s[i * 4 + j] / det;
+  return o;
+}
+
+// ======== 鯨
+// 体の形を、口 (0) から尾 (1) まで。長さは、体の長さを1とする
+
+const LEN = 15, BONES = 64;
+const body = {
+  top: curve(0,0, .01,.009, .03,.016, .06,.022, .10,.029, .15,.039, .185,.050, .205,.056, .23,.058, .30,.071, .36,.084, .43,.091, .52,.090, .60,.083, .65,.077, .72,.061, .80,.043, .87,.031, .93,.024, .97,.019, 1,.012),
+  belly: curve(0,-.003, .01,-.022, .03,-.041, .06,-.060, .10,-.081, .15,-.103, .20,-.118, .26,-.125, .32,-.123, .38,-.116, .45,-.104, .52,-.090, .60,-.074, .70,-.055, .78,-.041, .86,-.030, .93,-.023, .97,-.018, 1,-.012),
+  jaw: curve(0,.003, .01,.019, .03,.036, .06,.053, .10,.069, .15,.082, .20,.091, .26,.099, .32,.104, .38,.104, .45,.099, .52,.089, .60,.073, .70,.050, .78,.032, .86,.019, .93,.013, .97,.011, 1,.009),
+  brow: curve(0,.002, .01,.013, .03,.025, .06,.037, .10,.050, .15,.065, .20,.080, .26,.096, .32,.104, .38,.104, .45,.099, .52,.089, .60,.073, .70,.050, .78,.032, .86,.019, .93,.013, .97,.011, 1,.009),
+  mouth: curve(0,0, .05,.003, .10,.004, .15,0, .19,-.008, .225,-.024, .26,-.022, .32,-.012, .45,-.004, .6,.002, .8,.004, 1,0),
+};
+const EYE = { s: .236, v: .87, ball: { r: .235, sunk: .16 }, open: [.212, .124] }, FIN = { s: .305, at: [1.22, -.70, 0], span: 4.8 }, TAIL = .962;
+
+const whale = (() => {
+  const data = [], index = [], rims = []; let edge; const normals = (G, flip) => G.map((row, i) => row.map((_, j) => {
+    const a = G[max(i - 1, 0)][j], b = G[min(i + 1, G.length - 1)][j], c = row[max(j - 1, 0)], d = row[min(j + 1, row.length - 1)];
+    return unit(scale(cross(sub(b, a), sub(d, c)), flip));
+  }));
+  // ます目の面を作る。put(i, j) は [位置3, 頭からどこまで, 面の向き3, 体の部分, 文字のます目2, おまけ4]
+  const sheet = (i0, i1, nj, put) => {
+    const base = data.length / 14;
+    for (let i = i0; i <= i1; i++) for (let j = 0; j <= nj; j++) data.push(...put(i, j));
+    for (let i = 0; i < i1 - i0; i++) for (let j = 0; j < nj; j++) { const a = base + i * (nj + 1) + j, b = a + nj + 1; index.push(a, b, a + 1, a + 1, b, b + 1); }
+  };
+  // 体の輪。上あごと下あごを、べつべつに作る
+  const arc = (s, low) => {
+    const m = body.mouth(s), lip = low ? .008 * (1 - ramp(.20, .26, s)) * ramp(0, .03, s) : 0, w = (low ? body.jaw : body.brow)(s), e = (low ? body.belly : body.top)(s);
+    const pts = [], len = [0];
+    for (let i = 0; i <= 40; i++) {
+      const a = i / 40 * PI / 2, k = lip ? ramp(.78, 1, i / 40) : 0;
+      pts.push([w * sin(a) ** .92 - k * lip * 1.4, m + lip + (e - m - lip) * cos(a) ** .92]);
+      if (i) len.push(len[i - 1] + hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+    }
+    return { len: len[40], at(v) { const g = v * len[40]; let i = 1; while (i < 40 && len[i] < g) i++; const k = clamp((g - len[i - 1]) / (len[i] - len[i - 1])); return [mix(pts[i - 1][0], pts[i][0], k) * LEN, mix(pts[i - 1][1], pts[i][1], k) * LEN]; } };
+  };
+  const CUT = [.0015, .17, .64, .82, 1], STEP = [100, 130, 40, 40], ROWS = { up: [10, 20, 12, 6], low: [26, 26, 14, 8] };
+  const S = []; CUT.slice(1).forEach((b, k) => { for (let i = 0; i < STEP[k]; i++) S.push(mix(CUT[k], b, k ? i / STEP[k] : (i / STEP[k]) ** 1.3)); }); S.push(1);
+  const hides = []; let eyeSpot, eyeNormal;
+  for (const low of [false, true]) {
+    const nj = low ? 156 : 120, A = S.map(s => arc(s, low));
+    const G = S.map((s, i) => Array.from({ length: nj + 1 }, (_, j) => { const v = j / nj * 2 - 1, [x, y] = A[i].at(abs(v)); return [sign(v) * x, y, s * LEN]; }));
+    const N = normals(G, low ? -1 : 1), find = (s, v) => G[S.findIndex(x => x >= s)][round((v + 1) / 2 * nj)];
+    // 頭のこぶ。ザトウクジラのしるし
+    const knobs = (low ? [.018, .04, .066, .095, .125, .155, .185].flatMap(s => [[s, .93], [s, -.93]])
+      : [.022, .045, .07, .097, .125, .152].flatMap(s => [[s, 0], [s + .010, .46], [s + .010, -.46], [s + .004, .84], [s + .004, -.84]])).map(([s, v]) => find(s, v));
+    const eyes = low ? [] : [find(EYE.s, EYE.v), find(EYE.s, -EYE.v)];
+    if (!low) { eyeSpot = eyes[0]; eyeNormal = N[S.findIndex(x => x >= EYE.s)][round((EYE.v + 1) / 2 * nj)]; }
+    const near = [];
+    G.forEach((row, i) => row.forEach((p, j) => {
+      const s = S[i], v = j / nj * 2 - 1; let h = 0, d = 9;
+      if (s < .3) {
+        for (const k of knobs) { const e = (p[0] - k[0]) ** 2 + (p[1] - k[1]) ** 2 + (p[2] - k[2]) ** 2; if (e < .08) h += .062 * exp(-e / .0085); }
+        for (const k of eyes) d = min(d, hypot(p[0] - k[0], p[1] - k[1], (p[2] - k[2]) * .82));
+        h += .05 * exp(-((d / .6) ** 2));
+      }
+      if (!low) h += .10 * exp(-(((s - .203) / .012) ** 2) - (v / .16) ** 2);                      // しおをふく穴の、ふくらみ
+      if (low) {                                                                                       // のどのうね
+        const r = (1 - v) / 2 * 26, g = abs(2 * (r - floor(r + 1e-6)) - 1) ** 5;
+        h -= g * .34 * A[i].len * 2 * LEN / 26 * ramp(.008, .06, s) * (1 - ramp(.46, .60, s)) * (1 - ramp(.80, .95, abs(v)));
+        near.push([g * ramp(.008, .06, s) * (1 - ramp(.46, .60, s)) * (1 - ramp(.80, .95, abs(v))), d]);
+      } else near.push([0, d]);
+      row[j] = add(p, N[i][j], h);
+    }));
+    const M = normals(G, low ? -1 : 1); hides.push(...G);
+    let i0 = 0;
+    STEP.forEach((n, k) => {
+      const rows = (low ? ROWS.low : ROWS.up)[k], col = [k * 53];
+      for (let i = 1; i <= n; i++) col.push(col[i - 1] + (S[i0 + i] - S[i0 + i - 1]) * LEN / max(A[i0 + i].len * 2 * LEN / rows / 2, .03));
+      sheet(i0, i0 + n, nj, (i, j) => {
+        const p = G[i][j], v = j / nj * 2 - 1, s = S[i], [groove, d] = near[i * (nj + 1) + j];
+        const pale = low ? (1 - ramp(.60, .98, abs(v))) * (1 - .55 * ramp(.55, .8, s)) : 0;
+        return [p[0], p[1], 0, s, ...M[i][j], 0, -col[i - i0], (low ? (1 - v) : (v + 1)) / 2 * rows + (low ? 40 : 0), pale, groove, d, 0];
+      });
+      i0 += n;
+    });
+    if (!low) edge = G.map(r => [r[0], r[nj]]); else {
+      const n = S.findIndex(s => s > .28);
+      for (const side of [0, 1]) sheet(0, n, 1, (i, j) => { const p = j ? edge[i][side] : G[i][side * nj]; return [p[0] * .985, p[1], 0, S[i], side * 2 - 1, 0, 0, 6, 0, 0, 0, 0, 9, 0]; });
+    }
+  }
+  // まぶた。文字の輪が、目を8重にかこむ。開いた形と、閉じた形を作っておく
+  const LIDS = 8, FINE = 7, TURN = 112, { r: BALL, sunk } = EYE.ball, ahead = unit(add([0, 0, -1], eyeNormal, eyeNormal[2])), above = cross(eyeNormal, ahead);
+  const near = hides.flat().map(p => { const d = sub(p, eyeSpot); return [dot(d, ahead), dot(d, above), dot(d, eyeNormal)]; }).filter(([x, y, h]) => hypot(x, y) < 1 && h > -.7);
+  const ground = (x, y) => { let s = 0, n = 0; for (const p of near) { const w = exp(-((p[0] - x) ** 2 + (p[1] - y) ** 2) / .006); s += w * p[2]; n += w; } return s / n; };
+  const almond = (q, a, open) => {                                // q は何番めの輪か。内がわほど、目じりがとがる
+    const out = .044 * q + .0036 * q * q, sharp = 1 - ramp(0, 5, q), y = sin(a), x = (EYE.open[0] + out) * cos(a);
+    return [x, mix(-.028, (EYE.open[1] * (y > 0 ? 1.12 : .88) + out) * sign(y) * abs(y) ** (1 + sharp), mix(open, 1, ramp(0, 3.6, q))) - .10 * x * sharp];
+  };
+  const hill = Array.from({ length: LIDS * FINE + 1 }, (_, i) => Array.from({ length: TURN + 1 }, (_, j) => ground(...almond(i / FINE, j / TURN * TAU, 1))));
+  const [wide, shut] = [1, 0].map(open => hill.map((row, i) => row.map((base, j) => {
+    const q = i / FINE, a = j / TURN * TAU, [x, y] = almond(q, a, open), rim = almond(0, a, open), seat = sqrt(max(BALL ** 2 - rim[0] ** 2 - rim[1] ** 2, 0)) - sunk;
+    const fold = q < .5 ? 0 : (.024 * (1 - ramp(2, 7, q)) + .007) * abs(2 * (q % 1) - 1) ** 5;
+    const h = mix(seat + .004 + .034 * ramp(0, .45, q), base + .10 * exp(-((q / 3.6) ** 2)) + .012 + .018 * max(y, 0) * exp(-q * q / 8) * 4, ramp(.2, 3.4, q)) - fold - .07 * ramp(LIDS - .7, LIDS, q);
+    return add(add(add(eyeSpot, ahead, x), above, y), eyeNormal, h);
+  })));
+  const lidNormals = normals(wide, 1);
+  for (const side of [1, -1]) for (let r = 0; r < LIDS; r++) {
+    let around = 0; for (let j = 0; j < TURN; j++) around += hypot(...sub(wide[r * FINE + 3][j + 1], wide[r * FINE + 3][j]));
+    const chars = round(around / ((.044 + .0036 * (2 * r + 1)) / 2));
+    sheet(0, FINE, TURN, (i, j) => { const k = r * FINE + i, p = wide[k][j], n = lidNormals[k][j], d = sub(shut[k][j], p);
+      return [p[0] * side, p[1], 0, p[2] / LEN, n[0] * side, n[1], n[2], 7, -side * j / TURN * chars, LIDS - r - i / FINE, d[0] * side, d[1], d[2], 0]; });
+  }
+  // 目
+  for (const side of [1, -1]) sheet(0, 24, 40, (i, j) => {
+    const a = i / 24 * PI, b = j / 40 * TAU, n = [sin(a) * cos(b), cos(a), sin(a) * sin(b)], c = add(eyeSpot, eyeNormal, -sunk), o = [eyeNormal[0] * side, eyeNormal[1], eyeNormal[2]];
+    return [c[0] * side + n[0] * BALL, c[1] + n[1] * BALL, c[2] - EYE.s * LEN + n[2] * BALL, EYE.s, ...n, 5, 0, 0, ...o, 0];
+  });
+  // ひれ。つばさの形を、つけねからならべていく
+  const foil = x => 5 * (.2969 * sqrt(x) - .1260 * x - .3516 * x * x + .2843 * x ** 3 - .1036 * x ** 4);
+  const wing = (nu, nk, shape, parts, s, text) => {
+    const G = Array.from({ length: nu + 1 }, (_, i) => Array.from({ length: nk + 1 }, (_, k) => { const a = k / nk * TAU; return shape(i / nu, (1 - cos(a)) / 2, sin(a) < 0 ? -1 : 1); }));
+    const N = G.map((row, i) => row.map((_, k) => {
+      const a = G[max(i - 1, 0)][k], b = G[min(i + 1, nu)][k], c = row[(k - 1 + nk) % nk], d = row[(k + 1) % nk];
+      return unit(cross(sub(d, c), sub(b, a)));
+    }));
+    for (const part of parts) for (let i = 0, base = data.length / 14 + (part === parts[0] ? 0 : (nu + 1) * (nk + 1)); i <= nu; i++) if (part > 1) rims.push(base + i * (nk + 1) + (nk >> 1));
+    for (const part of parts) sheet(0, nu, nk, (i, k) => { const x = (1 - cos(k / nk * TAU)) / 2; return [...G[i][k], s, ...N[i][k], part, ...text(i / nu, x, k * 2 > nk ? 1 : 0)]; });
+  };
+  const chord = curve(0,1.05, .10,1.18, .28,1.24, .48,1.06, .68,.82, .84,.58, .95,.34, 1,.05), bent = curve(0,0, .3,-.10, .6,.10, 1,.85);
+  wing(90, 40, (u, x, up) => {
+    const c = chord(u), knob = .085 * (1 - x) ** 3 * abs(sin(u * PI * 9.5)) ** 1.4 * ramp(.10, .25, u) * (1 - ramp(.92, 1, u));
+    return [u * FIN.span, up * foil(x) * c * .19 * (1.1 - .35 * u), bent(u) + (x - .42) * c - knob];
+  }, [2, 3], FIN.s, (u, x, under) => [u * FIN.span / .105, (under ? -x : x) * chord(u) / .21 + under * 20 + 90, under ? .95 : .55, 0, 9, u]);
+  const blade = curve(0,1.45, .12,1.36, .35,1.12, .6,.80, .82,.46, .94,.20, 1,.03);
+  wing(120, 40, (a, x, up) => {
+    const u = a * 2 - 1, r = abs(u), c = blade(r) - .30 * exp(-((r / .055) ** 2)), wave = .045 * sin(r * 30) * x ** 4 * (1 - r);
+    return [u * 2.6, up * foil(x) * (.30 - .22 * r), -.55 + 1.75 * r ** 1.35 + x * c + wave];
+  }, [4], TAIL, (a, x, under) => { const r = abs(a * 2 - 1); return [a * 5.2 / .105, (under ? -x : x) * blade(r) / .21 + under * 20 + 130, under ? .8 : .35, 0, 9, a * 2 - 1]; });
+  wing(24, 28, (u, x, up) => { const c = mix(1.35, .16, u ** .8); return [up * foil(x) * c * .13, body.top(.66) * LEN - .16 + u * .50, -.62 + .95 * u ** 1.2 + x * c]; },
+    [1], .66, (u, x) => [x * 9, u * 3 + 170, 0, 0, 9, u]);
+
+  const buffer = new Float32Array(data), stride = 14;
+  return { ...mesh([[0, 4, buffer, 0, stride, 0], [1, 4, buffer, 0, stride, 4], [2, 2, buffer, 0, stride, 8], [3, 4, buffer, 0, stride, 10]], new Uint32Array(index)), data: buffer, stride, rims, eye: { at: eyeSpot, out: eyeNormal } };
+})();
+
+// ======== 動き
+// 体のまんなかから頭と尾へ、すこしずつ向きを変えて、せぼねをのばす
+function spine(at, head, back, bend) {
+  const side = cross(head, back), mid = round(.42 * (BONES - 1)), P = [], T = [], U = [], out = new Float32Array(BONES * 16);
+  for (let i = 0; i < BONES; i++) { const a = bend(i / (BONES - 1)); T.push(add(scale(head, cos(a)), back, sin(a))); U.push(add(scale(back, cos(a)), head, -sin(a))); }
+  P[mid] = at; const step = LEN / (BONES - 1) / 2;
+  for (let i = mid + 1; i < BONES; i++) P[i] = add(add(P[i - 1], T[i - 1], -step), T[i], -step);
+  for (let i = mid - 1; i >= 0; i--) P[i] = add(add(P[i + 1], T[i + 1], step), T[i], step);
+  for (let i = 0; i < BONES; i++) [P[i], side, U[i], scale(T[i], -1)].forEach((v, r) => out.set(v, (r * BONES + i) * 4));
+  return out;
+}
+// 跳ぶ。k は水を破ってからの秒数
+const RISE = { from: [-2.4, -6.4, .4], speed: [1.7, 16.1, -.3] };
+const center = k => add(add(add(SPOT, RISE.from), RISE.speed, k), [0, -GRAVITY / 2 * k * k, 0]);
+function leap(k, home = [0, 0, 0]) {
+  const e = (mix(80, 52, ramp(-.2, 1.9, k)) - 58 * ramp(1.8, 3.3, k)) * RAD, h = mix(0, -8, ramp(0, 1.7, k)) * RAD, roll = mix(-24, 78, ramp(.05, 1.75, k)) * RAD;
+  const head = [cos(e) * cos(h), sin(e), cos(e) * sin(h)], back = [-sin(e) * cos(h), cos(e), -sin(e) * sin(h)], side = cross(head, back);
+  const arch = mix(-.20, .40, ramp(0, 1.5, k)), flick = .50 * sin(k * 4.2 - 1.2) * (1 - .35 * ramp(.6, 1.7, k)), open = ramp(.25, 1.35, k);
+  return {
+    bones: spine(add(center(k), home), head, add(scale(back, cos(roll)), side, sin(roll)), s => -arch * (s - .42) * 1.5 - flick * max(s - .55, 0) ** 1.5 * 2.2),
+    fins: [mix(68, 24, open) * RAD, mix(-30, 10, open) * RAD, .22, mix(-.75, .30, ramp(.5, 1.7, k)), mix(68, 10, open) * RAD, mix(-30, 24, open) * RAD, .22, mix(-.75, .44, ramp(.4, 1.6, k))],
+    tail: mix(-.5, .42, ramp(.2, 1.5, k)),
+  };
+}
+// 泳ぐ。ページの下を、月のほうへ
+const SWIM = { z: curve(0,60, 4,20, 4.93,9.5, 5.92,-1.8, 6.91,-13.5, 8.11,-28, 9.54,-44, 10.97,-66, 26.9,11.4, 28.3,8.8, 30,4.6), x: curve(0,5, 4,4.2, 5.92,.2, 7.4,-1.4, 8.83,-1, 10.97,0, 26.9,-34, 28.3,-14.5, 30,9) };
+function swim(t) {
+  const at = [SWIM.x(t), -3.2, SWIM.z(t)], head = unit(sub([SWIM.x(t + .3), -3.2, SWIM.z(t + .3)], at)), w = t * 2.5, lean = .10 * sin(t * .9);
+  const side0 = cross(head, [0, 1, 0]), back = unit(add([0, 1, 0], side0, lean));
+  return {
+    bones: spine(at, head, back, s => (.05 + .42 * s * s) * sin(w - s * 3.6)),
+    fins: [(34 + 7 * sin(w * .5)) * RAD, (-10 + 9 * sin(w * .5 + .6)) * RAD, .1, .25 * sin(w * .5), (34 + 7 * sin(w * .5 + .4)) * RAD, (-10 + 9 * sin(w * .5 + 1)) * RAD, .1, .25 * sin(w * .5 + .4)],
+    tail: .5 * sin(w - 4.4),
+  };
+}
+
+// 体の上の1点が、今どこにあるか
+const bone = (B, s, row) => { const x = clamp(s) * (BONES - 1), i = min(floor(x), BONES - 2), o = (row * BONES + i) * 4; return [0, 1, 2].map(c => mix(B[o + c], B[o + 4 + c], x - i)); };
+const attach = (B, s, [x, y, z]) => add(add(add(bone(B, s, 0), bone(B, s, 1), x), bone(B, s, 2), y), bone(B, s, 3), z);
+function skin(i, { bones, fins }) {
+  const o = i * whale.stride, part = whale.data[o + 7], u = whale.data[o + 13]; let [x, y, z] = whale.data.subarray(o, o + 3);
+  if (part === 2 || part === 3) {
+    const h = part === 2 ? 0 : 4, f = fins.slice(h, h + 4), a = f[1] + f[3] * u * u;
+    [y, z] = [y * cos(f[2]) - z * sin(f[2]), y * sin(f[2]) + z * cos(f[2])]; [x, y] = [x * cos(a) - y * sin(a), x * sin(a) + y * cos(a)];
+    [x, z] = [x * cos(f[0]) - z * sin(f[0]), z * cos(f[0]) + x * sin(f[0])]; x = (x + FIN.at[0]) * (part === 2 ? 1 : -1); y += FIN.at[1];
+  }
+  return attach(bones, whale.data[o + 3], [x, y, z]);
+}
+
+const BONE = `
+uniform sampler2D uBones;
+vec3 bone(float s, int r) { float x = clamp(s, 0., 1.) * ${f1(BONES - 1)}; int i = int(min(x, ${f1(BONES - 2)})); return mix(texelFetch(uBones, ivec2(i, r), 0).xyz, texelFetch(uBones, ivec2(i + 1, r), 0).xyz, x - float(i)); }
+// 鯨の影。月へ向かう線が体にぶつかれば、そこは暗い
+float shadow(vec3 p) {
+  float s = 1.;
+  for (int i = 0; i < 16; i++) {
+    float u = (float(i) + .5) / 16., r = .30 + 1.45 * smoothstep(-.05, .22, u) * smoothstep(1., .42, u); vec3 d = bone(u, 0) - p; float z = dot(d, uMoon);
+    if (z > 0.) s = min(s, smoothstep(r * .85, r * 1.35, length(d - uMoon * z)));
+  }
+  return s;
+}`;
+// ======== 目
+// 目も、文字だけで作る。ひとみのまわりは、この目のコードを、内から外へ、何本も通したもの。
+// 光って見えるのは、「月」という字。目の中には、この鯨をおこした1行がうつっている。
+const EYEBALL = `
+uniform float uLid; uniform vec3 uHead; uniform vec2 uGlint;
+const float BALL = ${f1(EYE.ball.r)}, ROUND = 44.; const vec2 OPEN = vec2(${EYE.open.map(f1)});
+vec3 eyeball(vec3 N, vec3 V, vec3 A) {
+  vec3 along = normalize(uHead - A * dot(uHead, A)), over = cross(A, along); vec2 e = vec2(dot(N, along), dot(N, over)) * BALL / OPEN; e.y += .10 * OPEN.x / OPEN.y * e.x;
+  float gap = 1. - min(e.x * e.x, 1.) - abs(e.y / (e.y > 0. ? 1.12 : .88)) / max(uLid, .02);                                          // まぶたまでの近さ
+  vec3 look = normalize(A + (V - A) * .62), l1 = normalize(along - look * dot(along, look)), l2 = cross(look, l1), R = reflect(-V, N);
+  vec2 g = vec2(dot(N, l1), dot(N, l2)), l = normalize(vec2(dot(uMoon, l1), dot(uMoon, l2))), gx = dFdx(g), gy = dFdy(g); float r = max(length(g), .02), pupil = length(g / vec2(.37, .27));
+  // 内から外へ読む文字。外ほど大きくなる
+  vec2 k = vec2(1., -.5) * ROUND / 3.14159265, q = vec2(log(r / .2), atan(g.y, g.x)) * k, id = floor(q); float line = mod(id.y, ROUND);
+  vec2 dx = vec2(dot(g, gx), g.x * gx.y - g.y * gx.x) / r / r * k, dy = vec2(dot(g, gy), g.x * gy.y - g.y * gy.x) / r / r * k;
+  float a = ink(from(${chapter('目')}, vec2(id.x, line), 19).x, q - id, dx, dy, 1.2), glow = pow(clamp(.5 - .5 * dot(g / r, l), 0., 1.), 1.6), thread = hash(vec2(line, 3.)) * .6 + hash(id) * .4;
+  vec3 iris = mix(vec3(.16, .055, .018), vec3(.62, .27, .075), thread) * (.16 + 1.5 * glow * smoothstep(.16, .52, r)) * smoothstep(.72, .60, r);
+  vec3 white = vec3(.050, .052, .056) * (.25 + 1.2 * max(dot(N, uMoon), 0.)) * smoothstep(.64, .82, r);
+  vec3 col = (iris * 5. + white * 5.) * a * smoothstep(.92, 1.10, pupil) * smoothstep(-.02, .55, gap) * mix(1., smoothstep(-.1, 1.1, gap), step(0., e.y));
+  // 目にうつるもの。空、月、そして、鯨をおこした1行
+  float fres = .04 + .96 * pow(1. - max(dot(N, V), 0.), 5.), shade = smoothstep(.02, .30, gap);
+  vec3 cr = normalize(vec3(uVP[0].x, uVP[1].x, uVP[2].x)), cu = normalize(vec3(uVP[0].y, uVP[1].y, uVP[2].y));
+  col += shade * heaven(R, 30.) * (.25 + 6. * fres);
+  vec3 M = N - normalize(look + cr * .30 + cu * .26), S = N - normalize(look - cr * .03 - cu * .07);
+  vec2 m = vec2(dot(M, cr), -dot(M, cu)) / .27 + .5, mx = dFdx(m) * vec2(2., 1.), my = dFdy(m) * vec2(2., 1.); float side = step(.5, m.x), layer = side < .5 ? uGlint.x : uGlint.y;
+  vec2 t = (vec2(dot(S, cr), .7 * dot(S, cr) * dot(S, cr) - dot(S, cu)) / vec2(.50, .10) + .5) * vec2(${f1(COMMAND.length)}, 1.), n = floor(t), tx = dFdx(t), ty = dFdy(t); vec3 info = cell(uPage, ivec2(n) + ivec2(${TYPED.col}, ${TYPED.row}));
+  vec2 on = step(abs(vec4(m, t) - vec4(.5, .5, ${f1(COMMAND.length / 2)}, .5)).xz, vec2(.5, ${f1(COMMAND.length / 2)})) * step(abs(vec2(m.y, t.y) - .5), vec2(.5)); m.x = m.x * 2. - side; t -= n;
+  col *= 1. - .9 * max(on.x * ink(layer, m, mx, my, 13.), on.y * ink(info.x, t, tx, ty, 13.));
+  col += shade * (MOONLIGHT * 6. * on.x * ink(layer, m, mx, my, 2.) + uInk[int(info.y)] * 1.2 * on.y * ink(info.x, t, tx, ty, 1.));
+  // なみだ。まぶたのふちの、小さな文字
+  vec2 v = vec2(e.x * 34., 1. - gap / .16), j = floor(v);
+  return col + (vec3(.35, .50, .62) + MOONLIGHT * 1.6 * max(dot(N, uMoon) + .3, 0.)) * ink(from(${chapter('目')}, j, 60).x, v - j, dFdx(v), dFdy(v), .8) * step(abs(v.y - .5), .5) * smoothstep(1., .5, abs(e.x)) * (e.y < 0. ? .8 : .15);
+}`;
+
+// ======== 鯨の色
+const whaleP = program(WORLD + BONE + `
+layout(location = 0) in vec4 aP; layout(location = 1) in vec4 aN; layout(location = 2) in vec2 aT; layout(location = 3) in vec4 aX;
+uniform vec4 uFins[2]; uniform float uTail, uFlip, uLid;
+out vec3 vW, vN, vA; out vec2 vT; out vec4 vX; out float vS; flat out int vPart;
+vec3 rx(vec3 v, float a) { float c = cos(a), s = sin(a); return vec3(v.x, c * v.y - s * v.z, s * v.y + c * v.z); }
+vec3 ry(vec3 v, float a) { float c = cos(a), s = sin(a); return vec3(c * v.x + s * v.z, v.y, c * v.z - s * v.x); }
+vec3 rz(vec3 v, float a) { float c = cos(a), s = sin(a); return vec3(c * v.x - s * v.y, s * v.x + c * v.y, v.z); }
+void main() {
+  vec3 p = aP.xyz, n = aN.xyz; vPart = int(aN.w + .5);
+  if (vPart == 2 || vPart == 3) {
+    vec4 f = uFins[vPart - 2]; float a = f.y + f.w * aX.w * aX.w, m = vPart == 2 ? 1. : -1.;
+    p = ry(rz(rx(p, f.z), a), -f.x) + vec3(${FIN.at.map(f1)}); n = ry(rz(rx(n, f.z), a), -f.x); p.x *= m; n.x *= m;
+  }
+  if (vPart == 4) { float a = uTail * (1. + .5 * aX.w * aX.w); p = rx(p, a); n = rx(n, a); }
+  if (vPart == 7) p += aX.xyz * (1. - uLid);                         // まばたき
+  vec3 X = normalize(bone(aP.w, 1)), Y = normalize(bone(aP.w, 2)), Z = normalize(bone(aP.w, 3));
+  vW = bone(aP.w, 0) + X * p.x + Y * p.y + Z * p.z; vN = X * n.x + Y * n.y + Z * n.z;
+  vA = vPart == 5 ? X * aX.x + Y * aX.y + Z * aX.z : -Z; vT = vPart == 3 ? aT * vec2(-1., 1.) : aT; vX = aX; vS = aP.w;
+  gl_Position = uVP * vec4(vW * vec3(1., uFlip, 1.), 1.);
+}`, PRINT + HEAVEN + EYEBALL + `
+in vec3 vW, vN, vA; in vec2 vT; in vec4 vX; in float vS; flat in int vPart; out vec4 o;
+uniform int uMode; uniform float uBio, uProject, uGhost;
+void main() {
+  vec3 N = normalize(vN), V = normalize(uEye - vW), A = normalize(vA);
+  if (uMode == 1) { float e = 1. - abs(N.y); o = vec4((.30 + 1.15 * pow(e, 1.5)) * (vPart == 6 ? .2 : 1.), 0., 0., 1.); return; }      // 上から見た光
+  if (uMode == 2) { o = vec4(distance(uEye, vW), 1., 0., 1.); return; }                                                               // 遠さだけ
+  if (uMode == 3) { if (vW.y < .0) discard; V.y *= -1.; }                                                                              // 水にうつる体
+  if (dot(N, V) < 0. && vPart != 5) N = -N;
+  vec3 H = normalize(V + uMoon);
+  if (vPart == 5) { o = vec4(eyeball(N, V, A) * (1. - folded(pageAt(vec4(vW, 1.)))), 1.); return; }
+  if (vPart == 0 && vX.z < .5) discard;                               // まぶたの下は、穴にしておく
+  // 体の文字。のどのうねは、1本が1行
+  vec2 q = vT, dx = dFdx(q), dy = dFdy(q), id = floor(q); float per = max(length(dx), length(dy)), far = smoothstep(.6, 2., per);
+  vec3 l = from(${chapter('鯨', false)}, id, 330); float a = mix(ink(l.x, q - id, dx, dy, 1.), uMean, far), h1 = hash(id);
+  vec2 m = q * 4., n = floor(m); float b = mix(ink(from(${chapter('鯨')}, n, 1320).x, m - n, dx * 4., dy * 4., .8), uMean * 1.2, smoothstep(.6, 2., per * 4.)) * (1. - (1. - far) * ink(l.x, q - id, dx, dy, 7.));
+  // x: 白さ、y: みぞ、z: まぶたの、水のある所
+  vec3 k = vPart == 7 ? vec3(.10, pow(abs(fract(vT.y) * 2. - 1.), 5.) * smoothstep(8., 7.5, vT.y), smoothstep(7.45, 7.9, vT.y)) : vec3(vX.xy, 0.);
+  a *= (vPart == 6 ? 0. : 1.) * (1. - .6 * k.y) * (vPart == 0 ? smoothstep(.64, .74, vX.z) : vPart == 7 ? step(1., vT.y) : 1.);
+  vec3 Bn = normalize(cross(N, A)); N = normalize(N + Bn * (fract(q.y) - .5) * 1.1 * smoothstep(0., .4, k.x) * (vPart == 0 ? 1. - smoothstep(.46, .60, vS) : 0.) * (1. - far));
+  float mark = fbm(vT * vec2(.035, .16) + float(vPart) * 9.), pale = clamp(k.x * 1.25 - smoothstep(.50, .72, mark) * .75 + (vPart == 0 ? 0. : .1), 0., 1.);
+  float key = max(dot(N, uMoon), 0.), wrap = pow(max(dot(N, uMoon) * .5 + .5, 0.), 2.), edge = pow(1. - max(dot(N, V), 0.), 3.), back = max(dot(-V, uMoon), 0.);
+  float rim = edge * (.18 + 2.2 * back * back) * smoothstep(-.75, .25, dot(N, uMoon)), wet = pow(max(dot(N, H), 0.), 90.);
+  vec3 amb = sky(normalize(N + vec3(0., .25, 0.))) * 1.5 + vec3(.0025, .0055, .0085);
+  vec3 dark = mix(vec3(.020, .032, .044), vec3(.040, .052, .062), pale) * (1. - .75 * k.y);
+  vec3 skin = mix(vec3(.30, .43, .56), vec3(.92, .96, 1.), pale) * (.75 + .5 * h1); skin = mix(skin, uInk[int(l.y)], .28 * h1);
+  vec3 lightOn = amb * 2.2 + MOONLIGHT * (key * .85 + wrap * .06);
+  float bio = uBio * (.35 + .65 * smoothstep(.35, .8, noise(vec2(vT.x * .06 - uTime * 1.2, vT.y * .2))));
+  vec3 fill = dark * lightOn * 1.2 + MOONLIGHT * (rim * .34 + wet * .8 * step(0., dot(N, uMoon))) + sky(reflect(-V, N)) * (.14 + edge * .8 + k.z * 1.5) + MOONLIGHT * k.z * pow(max(dot(N, H), 0.), 30.) * .5;
+  vec3 type = skin * (lightOn * 1.5 + .04) + MOONLIGHT * (rim * 1.7 + wet * 1.8) + MINT * bio * .85 + (sky(reflect(-V, N)) * 9. + MOONLIGHT * pow(max(dot(N, H), 0.), 30.) * 2.5) * k.z;
+  vec3 info; vec4 fr = frameInk(vec4(vW, 1.), info); float turn = smoothstep(0., .12, uProject * 1.12 - hash(id + float(vPart) * 7.)), keep = max(step(info.z, .5), step(.999, settled));
+  // 文字がページに戻るにつれて、体は影になり、読めるようになる
+  float calm = 1. - .70 * uProject;
+  vec3 col = (type * a * (1. - .72 * turn) + fill * b * 3.) * calm; col = mix(col, mix(fr.rgb * (.25 + .9 * key) + MOONLIGHT * rim, fr.rgb * (1. + uFlash), uMatch), fr.a * turn * keep);
+  col = mix(col, mix(below, mix(fr.rgb, vec3(1.1, 1.2, 1.25), uGhost), fr.a * keep), settled);
+  o = vec4(col, 1.);
+}`);
+
+// ======== 時間
+
+// はじめに跳ぶ時間。ページを破り、目の前で止まりかけて、落ちる
+const opening = curve(0,.30, .4,1.04, .9,1.50, 2.05,1.84, 2.5,2.42, 3.0,3.2, 7.0,7.2);
+const plunge = t => t < 0 ? -9 : opening(t), DIVED = 4.2, HOME = [0, 0, -SPOT[2]], LANDING = [3.0, -.6];  // はじめは、ページのまんなかで跳ぶ
+// 跳んでからの秒数。はじめは速く、だんだん遅く、最後のカメラの所で止まる
+const CREEP = .02, BRAKE = CUE.slow - CUE.breach;
+const leapTime = t => {
+  if (t < CUE.breach) return t - CUE.breach;
+  const x = min(t, CUE.align) - CUE.breach, k = min(x / BRAKE, 1); return CREEP * x + (1 - CREEP) * BRAKE * (1 - (1 - k) ** 3) / 3;
+};
+const STILL = leapTime(CUE.align), HEART = center(STILL);
+const GAZE = (() => { const B = leap(STILL).bones, [x, y] = whale.eye.at, n = whale.eye.out; return { at: attach(B, EYE.s, [x, y, 0]), out: unit(add(add(scale(bone(B, EYE.s, 1), n[0]), bone(B, EYE.s, 2), n[1]), bone(B, EYE.s, 3), n[2])), head: scale(bone(B, EYE.s, 3), -1) }; })();
+
+const high = rows => rows * CELL.h / 2 / tan(20 * RAD);          // ページが rows 行ぶん見える高さ
+const CLOSE = { col: 28, row: 28.9, zoom: 128 / 56 };            // 終わりの画面
+const E = GAZE.at, H = HEART, NEARBY = add(E, GAZE.out, 2.15);
+const path = (...k) => { const c = [1, 2, 3].map(j => curve(...k.flatMap(v => [v[0], v[j]]))); return t => c.map(f => f(t)); };
+const fly = {
+  eye: path([0, 0, high(36), 0], [.8, 1.7, 17.9, 0], [2.0, 2.5, 18.5, -.2], [3.0, 1.4, 18.6, 0], [4.6, 0, 19.6, .2], [5.67, 0, 21.0, -.6], [6.41, 0, 21.2, -2.4], [7.07, 0, 18.4, -6], [7.83, 0, 13.6, -12], [8.83, .1, 8.6, -21], [10.26, .4, 4.9, -33], [11.73, H[0], 3.4, -42], [12.9, H[0], 3.0, -47],
+    [14.8, H[0] + .1, 2.4, -49], [16.3, H[0] + .5, 2.5, -52], [17.8, 6.6, 3.7, -62], [18.9, 11.4, 5.9, -76], [19.7, NEARBY[0] + 2.0, NEARBY[1] - .5, NEARBY[2] + 3.0], [20.4, NEARBY[0] + .25, NEARBY[1], NEARBY[2] + .3], [21.55, NEARBY[0] + .1, NEARBY[1] + .1, NEARBY[2] - .35],
+    [22.2, 5.9, 9.0, -101], [23.1, 2.4, 8.3, -112.5], [23.85, -.7, 7.3, -118.4]),
+  look: path([12.9, H[0], H[1] - 3.4, H[2]], [14.4, H[0], H[1] - 2.4, H[2]], [15.8, H[0], H[1] - .4, H[2]], [16.9, H[0], H[1] - .2, H[2]], [18.6, H[0] + 1, H[1] + .5, H[2]], [19.7, ...add(E, GAZE.head, .15)], [20.7, ...add(E, GAZE.head, .15)], [21.2, ...add(E, GAZE.head, .03)], [21.6, ...add(E, GAZE.head, .03)], [22.4, H[0] + 1.6, H[1] + .6, H[2]], [23.85, H[0] + 2.7, H[1] - .2, H[2]]),
+  pitch: curve(0,-90, 5.51,-90, 6.25,-80, 6.91,-55, 7.54,-32, 8.26,-17, 9.26,-9, 10.26,-5, 11.73,.2, 12.9,2.6),
+  fov: curve(0,40, 4.6,40, 5.75,45, 7.83,52, 9.54,48, 11.4,38, 13.23,27, 16.2,27, 17.8,34, 18.9,43, 19.9,42, 20.7,37, 21.4,17, 21.6,18, 22.4,47, 23.85,42),
+  roll: curve(12.57,0, 16.4,0, 18.1,-6, 20.3,56, 21.3,62, 22.9,6, 23.7,0),
+};
+const soften = (f, t, w) => {                                      // 前と後の数をまぜて、動きをなめらかにする
+  let s = null, n = 0; for (let i = -4; i <= 4; i++) { const g = exp(-i * i / 5), v = f(t + i * w / 4); s = s ? add(s, v, g) : scale(v, g); n += g; } return scale(s, 1 / n);
+};
+const lookAt = t => { if (t < 12.9) { const p = fly.pitch(t) * RAD; return [0, sin(p), -max(cos(p), 1e-4)]; } return unit(sub(fly.look(t), fly.eye(t))); };
+const jolt = t => [CUE.burst, CUE.slam].reduce((s, at) => t < at ? s : s + exp((at - t) * 5.5) * sin((t - at) * 58) * min((t - at) * 30, 1), 0);
+const camera = t => { const turn = [...toward(soften(lookAt, t, .42)), soften(u => [fly.roll(u), 0, 0], t, .42)[0] * RAD]; return { eye: soften(fly.eye, t, .42), turn, dir: basis(...turn), fov: soften(u => [fly.fov(u), 0, 0], t, .42)[0] }; };
+const LAST = camera(CUE.align), FRAME = lens(LAST, 16 / 9);      // ここからだけ、読める
+
+const look = k => attach(leap(k, HOME).bones, EYE.s, [-whale.eye.at[0], whale.eye.at[1], 0]);                    // はじめに、こちらを見る目
+const shaken = (cam, t) => ({ ...cam, eye: add(cam.eye, [.16 * jolt(t), -.35 * jolt(t + .02), .12 * jolt(t + .05)]), dir: basis(cam.turn[0], cam.turn[1], cam.turn[2] + .010 * jolt(t + .03)) });
+const CALM = 7, UNDER = CUE.flat + 1.75;                           // はじめのしぶきが消える時と、鯨がページの下へ戻る時
+
+function direct(t) {                                               // t 秒の、すべて
+  const first = t < DIVED, k = first ? plunge(t) : leapTime(t), up = max(k, 0), home = first ? HOME : [0, 0, 0], x = t - CUE.slam;
+  const cam = t >= CUE.align ? LAST : t < 5 ? shaken(camera(t), t) : camera(t), gaze = first ? look(up) : [0, 0, 0], after = t > UNDER;
+  // 落ちたときの、2つめのしぶき。波は、輪になって広がる
+  const again = x > 0 && t < 6.5 ? x * 1.5 + .06 : -9, hit = again > 0 ? again : k, wave = max(hit, 0);
+  const ring = (delay, speed, high, width, n) => { const s = x - delay, r = speed * s; return s < 0 ? [0, 0, 1, 0] : [r, high * ramp(0, .10, s) * exp(-s * .55), width * (1 + s * .9), n]; };
+  const end = ramp(CUE.flat + .85, CUE.flat + 2.25, t), at = first ? add(center(k), HOME) : [SWIM.x(t), 0, SWIM.z(t)];
+  return {
+    t, cam, k, home, first, again, deep: k < -.4 || after, clock: min(t, CUE.breach) + max(leapTime(t), 0),
+    // しぶき。はじめのうちはページの色で、鯨の目をよけてとぶ
+    now: t < CALM ? plunge(t) : k, tear: t < CALM ? plunge(t) : t < CUE.hush ? 99 : -99, bright: first ? 1 - ramp(1.9, 3.1, k) : 0, late: 1 - ramp(3.2, 4.4, t),
+    view: [...gaze, first ? .20 * ramp(.5, 1.0, t) * (1 - ramp(2.15, 2.5, t)) + 1e-4 : 1e-4],
+    // 海
+    torn: k > 0 ? 6.5 * (1 - exp(-up * 1.6)) : -9, shade: first ? .8 * ramp(.1, .8, k) * (1 - ramp(2.6, 3.2, k)) : 0,
+    swell: curve(3,0, 4.4,.45, 6.16,.8, 8.11,1, 10.97,1, 12.9,.55, 13.8,.95)(t), wet: x < 0 ? -9 : (2 + 12 * x) * exp(1.15 * min(max(x - 2.8, 0) ** 2, 9)),
+    rings: [ring(0, 11, 2.0, 2.2, 1.4), ring(.22, 9, 1.2, 1.6, 1.9), ring(.6, 7, .6, 1.4, 2.4)].flat(),
+    blast: [again > 0 ? 0 : 2.6 * ramp(-1.3, .1, hit) * exp(-wave * 2.4), hit > 0 ? 3.0 * (1 - exp(-wave * 7)) * exp(-wave * .75) : 0, 2.0 + 4.6 * wave, 1.1 + 2.2 * wave],
+    hush: (first ? .35 : 1.6) * ramp(-1.7, 0, k) * exp(-up * 2.2), foam: hit > 0 ? min(wave * 5, 1) * (t < CALM ? 1 - ramp(3.6, 5.2, t) : 1) : 0,
+    // 鯨。水の下では、上から見た光になる
+    glow: first ? 1.2 * ramp(-2, 0, k) * (1 - ramp(0, .5, k)) + 1.4 * ramp(3.0, 3.4, k) * (1 - ramp(3.6, 4.4, k)) : ramp(CUE.shadow - .4, CUE.shadow + .6, t) * (1 - ramp(9.11, 10.83, t)),
+    under: after ? 1 : 0, box: after ? [-13.8, 8.6, 23, 13.5] : first ? [at[0], at[2], 26, 26] : [at[0], at[2], 14, 21],
+    bio: first ? 1.7 : 1.5 * exp(-up * 1.5) + .10, lid: first ? ramp(1.12, 1.32, t) : 1 - ramp(20.68, 20.78, t) * (1 - ramp(20.82, 21.02, t)),
+    // カメラ
+    zoom: mix(1, CLOSE.zoom, end), aim: [(CLOSE.col / 64 - 1) * end, (1 - CLOSE.row / 18) * end],
+    focus: first ? mix(cam.eye[1], hypot(...sub(gaze, cam.eye)), ramp(.1, .5, t) * (1 - ramp(2.4, 3.0, t))) : t < 5 ? cam.eye[1] : t < 12.9 ? curve(4.93,20, 8.11,16, 11.4,22, 12.9,48)(t) : hypot(...sub(fly.look(t), cam.eye)),
+    iris: curve(.1,0, .6,.035, 2.2,.035, 3,.010, 4.93,0, 8.11,.02, 10.97,.02, 12.9,.03, 17,.035, 18.9,.045, 20.3,.022, 21.2,.022, 21.6,.008, 23.2,.006, 23.6,0)(t),
+    // 文字がならび、ページに戻り、答えが出る
+    project: ramp(CUE.eye + .4, CUE.align - .2, t), match: ramp(CUE.align - .9, CUE.align, t), flash: t < CUE.align ? 0 : 1.6 * exp((CUE.align - t) * 5),
+    flat: clamp((t - CUE.flat) / .85), ghost: 1 - ramp(CUE.flat + 1.05, UNDER, t), said: t >= SAID, blink: t > SAID && t < SAID + .5 || (t * 1.9 % 1) < .55,
+  };
+}
+
+//: しぶき
+// 文字は1つずつ、水と同じように、とんで落ちる。
+// ただし、とちゅうで1度だけ、最後のカメラから見て、
+// ページの同じ位置に、ぴったり重なる。
+// そうなるように、とび出す速さを計算しておく。
+const splashP = program(WORLD + BONE + `
+layout(location = 0) in vec2 aQuad;
+layout(location = 1) in vec4 aFrom;  // とび出す場所、時間
+layout(location = 2) in vec4 aGoal;  // 重なる場所、大きさ
+layout(location = 3) in vec4 aSelf;  // 文字、色、数、体か
+uniform float uNow, uEnd, uTear;     // ちぎれた文字なら 1
+uniform vec3 uRight, uUp, uHome;     // 最後のカメラの向き
+uniform vec4 uView; uniform float uStray;
+
+vec3 turn(vec3 v, vec3 k, float a) {
+  return v * cos(a) + cross(k, v) * sin(a)
+       + k * dot(k, v) * (1. - cos(a));
+}
+vec3 flight(vec4 from, vec3 goal) {
+  vec3 fall = vec3(0., -GRAVITY, 0.);
+  float all = uEnd - from.w, t = uNow - from.w;
+  vec3 speed = (goal - from.xyz) / all - fall * all / 2.;
+  return from.xyz + speed * t + fall * t * t / 2.;
+}
+out vec4 vW; out vec3 vN; out vec2 vQ; flat out vec4 vI;
+void main() {
+  // 回りながらとび、重なるときだけ、まっすぐ前を向く
+  vec3 k = normalize(hash3(aSelf.z) - .5);
+  float a = (uNow - uEnd) * (3. + 6. * fract(aSelf.z * .37));
+  if (uTear > 0.) a = (uNow - aFrom.w) / (uEnd - aFrom.w) * 6.2832 * (1. + step(.5, fract(aSelf.z)));
+  vec3 x = turn(uRight, k, a), y = turn(uUp, k, a);
+  float size = aGoal.w * max(smoothstep(0., .1, uNow - aFrom.w), uTear);
+  vec3 p = flight(aFrom, aGoal.xyz) + uHome + (hash3(aSelf.z * 7.) - .5) * uStray * (uNow - aFrom.w); vW.w = shadow(p);
+  size *= smoothstep(uView.w * .7, uView.w, distance(normalize(p - uEye), normalize(uView.xyz - uEye)));
+  vW.xyz = p + (x * aQuad.x * .5 + y * aQuad.y) * size;
+  vN = cross(x, y); vQ = aQuad * vec2(1., -1.) + .5; vI = aSelf;
+  gl_Position = uNow > aFrom.w ? uVP * vec4(vW.xyz, 1.) : vec4(2., 2., 2., 1.);
+}`, WORLD + `
+flat in vec4 vI; in vec4 vW; in vec3 vN; in vec2 vQ; out vec4 o;
+uniform float uGhost, uSoft, uBright;
+void main() {
+  float a = ink(vI.x, vQ, dFdx(vQ), dFdy(vQ), .4); if (a < mix(.5, .02, uSoft)) discard;
+  vec3 V = normalize(uEye - vW.xyz), N = normalize(vN); if (dot(N, V) < 0.) N = -N;
+  float back = max(dot(-V, uMoon), 0.), flash = pow(abs(dot(reflect(-V, N), uMoon)), 24.), key = abs(dot(N, uMoon));
+  vec3 c = mix(uInk[int(vI.y)], vec3(.72, .86, 1.), .35);
+  c = c * (.13 + .42 * key * vW.w) + MOONLIGHT * (pow(back, 14.) * .80 + pow(back, 3.) * .14 + flash * 1.3) * vW.w;
+  c = mix(c, uInk[int(vI.y)] * (.35 + .8 * abs(dot(N, V))), uBright);
+  float f = folded(pageAt(vec4(vW.xyz, 1.))); if (f > .999) discard;                       // 波が通りすぎた文字は、もうページの上にある
+  c = mix(c, uInk[int(vI.y)] * (1. + uFlash), uMatch);
+  c = mix(c, mix(uInk[int(vI.y)] * (1. + 5. * f * (1. - f)), vec3(1.1, 1.2, 1.25), uGhost * vI.w), f);
+  o = vec4(c, a);
+}`);
+// 小さなしずくも、1つぶが1文字。このコードの全部の文字を、1つのこらず、1回ずつ使う
+const mistP = program(WORLD + BONE + `
+layout(location = 0) in vec4 aFrom; layout(location = 1) in vec4 aGoal; layout(location = 2) in float aKind;
+uniform float uNow, uEnd, uPx, uBright; uniform vec3 uHome; uniform vec4 uView; out vec3 vCol; flat out vec4 vSpin; flat out float vKind;
+void main() {
+  vec3 fall = vec3(0., -GRAVITY, 0.); float all = uEnd - aFrom.w, t = uNow - aFrom.w;
+  vec3 p = aFrom.xyz + ((aGoal.xyz - aFrom.xyz) / all - fall * all / 2.) * t + fall * t * t / 2. + uHome, d = normalize(p - uEye);
+  gl_Position = t > 0. && p.y > -.2 ? uVP * vec4(p, 1.) : vec4(2., 2., 2., 1.);
+  float px = aGoal.w * uPx / gl_Position.w * 2., back = max(dot(d, uMoon), 0.), turn = fract(aFrom.w * 971.) * 6.3 + t * (fract(aFrom.w * 313.) - .5) * 9.;
+  gl_PointSize = clamp(px, 2., 160.); vKind = aKind; vSpin = vec4(cos(turn), sin(turn), 1.2 / gl_PointSize, 0.);
+  vCol = smoothstep(uView.w * .5, uView.w, distance(d, normalize(uView.xyz - uEye))) * (vec3(.42, .62, .80) * (.055 + .20 * uBright) + MOONLIGHT * (pow(back, 24.) * .62 + pow(back, 4.) * .085) * mix(.05, 1., shadow(p))) * min(px * px / 4., 1.) * smoothstep(0., .08, t) * (1. - .75 * uMatch) * (1. - folded(pageAt(vec4(p, 1.)))) * 3.;
+}`, WORLD + `
+in vec3 vCol; flat in vec4 vSpin; flat in float vKind; out vec4 o;
+void main() {
+  vec2 p = (gl_PointCoord - .5) * 1.2; p = vec2(p.x * vSpin.x - p.y * vSpin.y, p.x * vSpin.y + p.y * vSpin.x); float big = step(.25, fract(vKind)), right = big * step(0., p.x);
+  vec2 q = vec2(big > .5 ? p.x * 2. + 1. - right : p.x * 2. + .5, p.y + .5); if (any(lessThan(q, vec2(0.))) || any(greaterThan(q, vec2(1.)))) discard;
+  o = vec4(vCol * ink(floor(vKind) + right, q, vec2(vSpin.z * 2., 0.), vec2(0., vSpin.z), 1.), 0.);
+}`);
+
+const splash = (() => {
+  const rnd = random(77), { eye, dir: { f, r, u } } = LAST, { tx, ty } = FRAME, { cols, rows } = PAGE;
+  const filled = page.map(row => row.map(c => c[0] > 0)), letterAt = (c, y) => page[y][c];
+  // どのます目からも、近くの文字がすぐ見つかるようにしておく
+  const close = filled.map((row, y) => row.map((_, c) => {
+    const list = []; for (let d = 0; d < 40 && list.length < 5; d++) for (let j = -d; j <= d; j++) for (let i = -d * 2; i <= d * 2; i++)
+      if (max(abs(j), ceil(abs(i) / 2)) === d && filled[y + j]?.[c + i]) list.push([c + i, y + j]);
+    return list.slice(0, 8);
+  }));
+  const from = (z, c, y) => {                                 // 最後のカメラから、ます目 (c, y) の方へ z 行った点。水の中には入れない
+    const v = add(add(f, r, (c / cols * 2 - 1) * tx), u, (1 - y / rows * 2) * ty), d = min(z, v[1] < 0 ? (eye[1] - .5) / -v[1] : 1e9); return [add(eye, v, d), d];
+  };
+  const aim = e => {                                          // 落ちるはずだった場所を、いちばん近い文字へずらす
+    const d = sub(e, eye), z = dot(d, f); if (z < 1.6) return null;
+    const x = dot(d, r) / z / tx, y = dot(d, u) / z / ty; if (max(abs(x), abs(y)) > 1) return null;
+    const list = close[min(floor((.5 - y / 2) * rows), rows - 1)][min(floor((x / 2 + .5) * cols), cols - 1)]; return { z, cell: list[floor(rnd() * list.length)] };
+  };
+  const gauss = () => (rnd() + rnd() + rnd() + rnd() - 2) * .87, land = ({ p, v, t }) => { const T = STILL - t; return add(add(p, v, T), [0, -GRAVITY / 2 * T * T, 0]); };
+  // カメラの通る所と、目が合う線の上は、空けておく
+  const trail = Array.from({ length: 90 }, (_, i) => { const t = 15.8 + i * .09; return { a: fly.eye(t), b: t > 19.4 && t < 21.7 ? GAZE.at : null }; });
+  const clear = (p, wide) => trail.every(({ a, b }) => {
+    const d = b ? sub(b, a) : [0, 0, 0], k = b ? clamp(dot(sub(p, a), d) / dot(d, d)) : 0; return hypot(...sub(p, add(a, d, k))) > wide;
+  });
+  const N = 48, poses = Array.from({ length: N + 1 }, (_, i) => leap(i / N * STILL)), hole = t => [SPOT[0] - 1.5 + 1.5 * t, .15, SPOT[2] + .3];
+  const letters = [], mist = [];
+
+  // 文字。ページのます目ごとに、遠さだけを変えて、1つか2つずつ
+  filled.forEach((row, y) => row.forEach((on, c) => {
+    if (!on) return;
+    for (let n = 0, m = rnd() < .82 ? (rnd() < .55 ? 2 : 1) : 0; n < m; n++) {
+      const v = sub(from(1, c + .5, y + .5)[0], eye), axis = -((eye[0] - H[0]) * v[0] + (eye[2] - H[2]) * v[2]) / (v[0] ** 2 + v[2] ** 2);
+      const [g, z] = from(clamp(axis + gauss() * 9, 5, 50), c + .5, y + .5); if (!clear(g, 1.25)) continue;
+      const a = atan2(g[2] - SPOT[2], g[0] - SPOT[0]) + gauss() * .5, t = .03 + .5 * rnd() ** 1.5, p = add(hole(t), [cos(a), 0, sin(a)], 1.2 + rnd()), l = letterAt(c, y);
+      letters.push({ from: [...p, t], goal: [...g, 2 * ty * z / rows], self: [l[0], l[1], rnd() * 100, 0], cell: [c, y], z: hypot(...sub(g, eye)) });
+    }
+  }));
+  // 水面へ落ちる文字。こちらは、海に戻る
+  for (let i = 0; i < 1500; i++) {
+    const a = rnd() * TAU, t = rnd() * .7, w = 1.6 + rnd(), out = 1.5 + 5.5 * rnd(), s = { p: add(hole(t), [cos(a) * w, 0, sin(a) * w]), v: [cos(a) * out, 2 + 3.6 * rnd(), sin(a) * out], t }, e = land(s);
+    letters.push({ from: [...s.p, t], goal: [e[0], min(e[1], -2.5), e[2], .20 + .16 * rnd()], self: [RIVER.cells[floor(rnd() * RIVER.cells.length)][0], 0, rnd() * 100, 0] });
+  }
+
+  letters.sort((a, b) => (a.self[1] === GUTTER) - (b.self[1] === GUTTER));
+  // しずく。(1) 水面を破る水 (2) ひれから線になって落ちる水 (3) きり
+  const jets = Array.from({ length: 90 }, () => ({ a: rnd() * TAU, up: 4.5 + 12 * rnd() ** 1.4, out: 1 + 6.5 * rnd() ** 1.5, t: .02 + .62 * rnd() ** 1.5, w: 1.5 + .8 * rnd() }));
+  const threads = Array.from({ length: 420 }, () => {
+    const i = rnd() < .80 ? whale.rims[floor(rnd() * whale.rims.length)] : floor(rnd() * whale.data.length / whale.stride * .42);
+    let k = 0; while (k < N && skin(i, poses[k])[1] < .1) k++; return { i, t: k / N * STILL, push: [gauss() * .5, gauss() * .4, gauss() * .5], slip: .80 + .18 * rnd() };
+  }).filter(h => h.t < STILL - .15);
+  const drop = () => {
+    const kind = rnd();
+    if (kind < .52) {
+      const j = jets[floor(rnd() * jets.length)], q = rnd() ** .8, a = j.a + gauss() * (.03 + .13 * q), k = 1 - .62 * q, t = j.t + q * .34, m = .15 + .75 * q;
+      return { p: add(hole(t), [cos(a) * j.w, 0, sin(a) * j.w]), v: [cos(a) * j.out * k + gauss() * m + 1, j.up * k + gauss() * m, sin(a) * j.out * k + gauss() * m], t };
+    }
+    if (kind < .90) {
+      const h = threads[floor(rnd() * threads.length)], t = h.t + rnd() ** 1.25 * min(1.15, STILL - h.t - .02), n = min(floor(t / STILL * N), N - 1), a = skin(h.i, poses[n]), b = skin(h.i, poses[n + 1]), q = t / STILL * N - n, v = scale(sub(b, a), N / STILL * h.slip);
+      return { p: add(a, sub(b, a), q), v: add(add(v, h.push), [gauss(), gauss(), gauss()], .16), t };
+    }
+    const a = rnd() * TAU, t = rnd() * .8, w = 1 + 3 * rnd(); return { p: add(hole(t), [cos(a) * w, 0, sin(a) * w]), v: [cos(a) * 5 * rnd(), 3 + 9 * rnd(), sin(a) * 5 * rnd()], t };
+  };
+  const dust = [...SELF].filter(ch => ch > ' ').map(ch => wide(ch) ? plate(ch + '<') + .5 : plate(ch));
+  const splashed = kind => {
+    const s = drop(), e = land(s), hit = e[1] > .4 && aim(e), big = rnd() ** 5; let g = e, w = .012 + .05 * big;
+    if (hit) { const dots = spots[letterAt(...hit.cell)[0]], j = floor(rnd() * dots.length / 2) * 2; let z; [g, z] = from(hit.z, hit.cell[0] + dots[j], hit.cell[1] + dots[j + 1]); w = z * tx / cols * (.07 + .17 * big); }
+    else if (e[1] > -2 && e[1] < .6) g = [e[0], -2, e[2]];
+    return (e[1] <= .4 || clear(g, .8)) && mist.push(...s.p, s.t, ...g, w, kind);
+  };
+  for (const kind of dust) while (!splashed(kind));                // じゃまな所へとんだら、もう1度とばす
+  // はじめに、ページからちぎれる文字。穴に近いほど、速く、高くとぶ
+  const torn = [];
+  filled.forEach((row, y) => row.forEach((on, c) => {
+    if (!on) return; const p = [(c + .5 - cols / 2) * CELL.w, 0, (y + .5 - rows / 2) * CELL.h];
+    let o = sub(p, [SPOT[0] - 1.2, 0, .3]), d = hypot(...o), t = max(d - .6, 0) / 16 + .05 * rnd(), high = 1.5 + 13 * exp(-d / 4.5) * (.5 + .7 * rnd()), out = 1.5 + 4.5 * rnd();
+    if (d > 5.5 + 3 * rnd()) { o = sub(p, [LANDING[0], 0, LANDING[1]]); d = hypot(...o); t = plunge(CUE.slam) + d / 12 + .05 * rnd(); high = 3 + 6 * rnd() * exp(-d / 9); out = 1 + 4 * rnd(); }
+    const T = STILL - t, v = [o[0] / (d + .4) * out, high, o[2] / (d + .4) * out];
+    torn.push({ from: [...p, t], goal: [...add(add(p, v, T), [0, -GRAVITY / 2 * T * T, 0]), CELL.h], self: [...page[y][c], rnd() * 100, 0], cell: [c, y] });
+  }));
+  const dots = new Float32Array(mist), flock = list => { const pick = k => new Float32Array(list.flatMap(l => l[k])); return { ...mesh([[0, 2, QUAD], [1, 4, pick('from'), 1], [2, 4, pick('goal'), 1], [3, 4, pick('self'), 1]]), n: list.length, some: list.filter(l => l.self[1] !== GUTTER).length }; };
+  return { letters, torn, build() { return { letters: flock(letters), torn: flock(torn), mist: { ...mesh([[0, 4, dots, 0, 9, 0], [1, 4, dots, 0, 9, 4], [2, 1, dots, 0, 9, 8]]), n: mist.length / 9 } }; } };
+})();
+
+// ======== 1コマを書く
+
+const grid = (n, m) => {
+  const at = new Float32Array((n + 1) * (m + 1) * 2), index = new Uint32Array(n * m * 6); let a = 0, b = 0;
+  for (let i = 0; i <= n; i++) for (let j = 0; j <= m; j++) { at[a++] = i / n; at[a++] = j / m; }
+  for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) { const k = i * (m + 1) + j; index.set([k, k + 1, k + m + 1, k + 1, k + m + 2, k + m + 1], b); b += 6; }
+  return mesh([[0, 2, at]], index);
+};
+const seaMesh = [grid(720, 760), grid(300, 320)];
+const boneTex = texture(BONES, 4, 'rgba32f', null, NEAR);
+const sonar = canvasOf([texture(1024, 1024, 'rgba16f', null, { mips: true })], { depth: true });
+const mean = RIVER.cells.slice(0, LOOSE).reduce((s, [l]) => s + weight[l], 0) / LOOSE;      // 遠くの文字は、まざって、この明るさになる
+
+const addP = program(FULL, `in vec2 vUv; out vec4 o; uniform sampler2D uT; uniform float uGain; void main() { o = texture(uT, vUv) * uGain; }`);
+const downP = program(FULL, `in vec2 vUv; out vec4 o; uniform sampler2D uT; uniform float uFirst;
+vec3 s(float x, float y) { vec3 c = texture(uT, vUv + vec2(x, y) / vec2(textureSize(uT, 0))).rgb; return uFirst > .5 ? c / (1. + .12 * max(c.r, max(c.g, c.b))) : c; }
+void main() {
+  vec3 c = s(0., 0.) * .125 + (s(-2., -2.) + s(2., -2.) + s(-2., 2.) + s(2., 2.)) * .03125 + (s(0., -2.) + s(-2., 0.) + s(2., 0.) + s(0., 2.)) * .0625 + (s(-1., -1.) + s(1., -1.) + s(-1., 1.) + s(1., 1.)) * .125;
+  o = vec4(c, 1.);
+}`);
+const upP = program(FULL, `in vec2 vUv; out vec4 o; uniform sampler2D uT, uKeep; uniform float uWide;
+void main() {
+  vec2 e = 1. / vec2(textureSize(uT, 0)); vec3 c = vec3(0.);
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) c += texture(uT, vUv + vec2(x, y) * e).rgb * float((2 - abs(x)) * (2 - abs(y))) / 16.;
+  o = vec4(mix(texture(uKeep, vUv).rgb, c, uWide), 1.);
+}`);
+const lastP = program(FULL, tone + `
+in vec2 vUv; out vec4 o; uniform sampler2D uT, uBloom; uniform float uFlat, uStart, uSeed;
+${FOLD}
+float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+void main() {
+  float flatly = max(uStart, folded(vec2(vUv.x, 1. - vUv.y) * PAGE));
+  vec2 p = vUv - .5; float r = dot(p, p); vec2 s = p * r * .0045 * (1. - flatly);
+  vec3 c = vec3(texture(uT, vUv + s).r, texture(uT, vUv).g, texture(uT, vUv - s).b), b = texture(uBloom, vUv).rgb;
+  c = mix(c, b, mix(.13, .03, flatly)); c *= 1. - r * .75 * (1. - flatly);
+  c = mix(tone(c), c, flatly); c = mix(c * 12.92, 1.055 * pow(max(c, 0.), vec3(1. / 2.4)) - .055, step(.0031308, c));
+  c += (hash(gl_FragCoord.xy + uSeed * 61.) + hash(gl_FragCoord.yx + uSeed * 37. + 9.) - 1.) * min(c, mix(.014, .005, flatly));
+  o = vec4(c, 1.);
+}`);
+
+let hdr, sum, mirror, blooms = [], drops;
+function size(w, h) {
+  if (hdr && view.width === w && view.height === h) return;
+  view.width = w; view.height = h; [hdr, sum, mirror, ...blooms].forEach(c => c?.free());
+  hdr = canvasOf([texture(w, h, 'rgba16f')], { depth: true }); sum = canvasOf([texture(w, h, DEEP)]); mirror = canvasOf([texture(w >> 1, h >> 1, 'rgba16f')], { depth: true });
+  blooms = []; for (let a = w >> 1, b = h >> 1; blooms.length < 7 && min(a, b) > 4; a >>= 1, b >>= 1) blooms.push(canvasOf([texture(a, b, 'rgba16f')]), canvasOf([texture(a, b, 'rgba16f')]));
+}
+
+const pageBytes = pack(page.flat());
+function typePage(s) {                                             // ちぎれた文字を消し、答えとカーソルを置く
+  const b = pageBytes.slice(), put = (c, r, [l, k]) => b.set([l & 255, l >> 8, k], (r * PAGE.cols + c) * 4);
+  for (const l of splash.torn) if (s.tear > l.from[3]) put(...l.cell, [0, 0]);
+  if (s.said) ANSWER.forEach((v, i) => put(TYPED.col - 2 + i, TYPED.row + 1, v));
+  if (s.blink) put(TYPED.col + (s.said ? ANSWER.length - 1 : COMMAND.length), TYPED.row + (s.said ? 1 : 0), [CURSOR, PROMPT]);
+  gl.bindTexture(gl.TEXTURE_2D, pageTex); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, PAGE.cols, PAGE.rows, gl.RGBA, gl.UNSIGNED_BYTE, b);
+}
+
+function paintWorld(s, { shift = [0, 0], slip = [0, 0], sharp = 1, soft = 0, target = hdr, probe = false, light = false } = {}) {
+  gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST);
+  // 波
+  waveMaps.forEach((m, n) => {
+    into(m); use(waveP, { uSpan: SPAN[n], uWave: swell[n].flatMap(w => [w.kx, w.kz, w.a, (w.w * s.clock + w.p) % TAU]) }); cover();
+    m.t.forEach(t => { gl.bindTexture(gl.TEXTURE_2D, t); gl.generateMipmap(gl.TEXTURE_2D); });
+  });
+  const early = s.t < CALM, up = !s.deep, pose = up ? leap(max(s.k, -.4), s.home) : swim(s.t);
+  gl.bindTexture(gl.TEXTURE_2D, boneTex); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, BONES, 4, gl.RGBA, gl.FLOAT, pose.bones);
+  typePage(s);
+
+  const aspect = target.w / target.h, z = s.zoom, a = [-s.aim[0] * z * min(1, 16 / 9 / aspect) + shift[0], -s.aim[1] * z * min(1, aspect * 9 / 16) + shift[1]];
+  const L = lens(s.cam, aspect, { zoom: z, shift: [a[0], a[1]], slip, focus: s.focus });
+  const W = {
+    uVP: L.vp, uFrame: FRAME.vp, uEye: s.cam.eye, uMoon: MOON, uInk: INK, uFlat: s.flat, uMatch: s.match, uFlash: s.flash, uTime: s.clock, uSharp: sharp, uMoonSize: MOON_SIZE,
+    uGlyph: glyphs, uRiver: river, uPage: pageTex, uMean: mean, uProject: s.project, uGhost: s.ghost, uGlint: [plate('月<'), plate('月>')], uSonar: sonar.t[0], uSonarBox: s.box, uUnder: s.under,
+    uMoveA: waveMaps[0].t[0], uTiltA: waveMaps[0].t[1], uMoveB: waveMaps[1].t[0], uTiltB: waveMaps[1].t[1],
+    uSwell: s.swell, uWet: s.wet, uCursor: LANDING, uSpot: s.again > 0 ? LANDING : [SPOT[0] - 1.2, SPOT[2] + s.home[2] + .3], uHole: [SPOT[0] - 1.2, .3], uView: s.view, uTorn: s.torn, uShade: s.shade, uHome: early ? HOME : [0, 0, 0], uStray: early ? 2.4 : 0, uTear: 0, uBright: s.bright, uRing: s.rings, uBlast: s.blast,
+    uBones: boneTex, uFins: pose.fins, uTail: pose.tail, uHead: scale(bone(pose.bones, EYE.s, 3), -1), uLid: s.lid, uFlip: 1, uBio: s.bio, uNow: s.now, uEnd: STILL, uRight: LAST.dir.r, uUp: LAST.dir.u,
+  };
+  const body = mode => { use(whaleP, W, { uMode: mode }); gl.bindVertexArray(whale.vao); gl.drawElements(gl.TRIANGLES, whale.count, gl.UNSIGNED_INT, 0); };
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
+  const clear = (...c) => { gl.clearColor(...c); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); };
+
+  if (s.glow > 0 || s.shade > 0 || s.under > 0) {                  // 水の下の鯨を、上から見ておく
+    into(sonar); clear(0, 0, 0, 0);
+    const vp = W.uVP, [x, y, w, h] = s.box; W.uSonar = river; W.uVP = [2 / w, 0, 0, 0, 0, 0, -.05, 0, 0, 2 / h, 0, 0, -2 * x / w, -2 * y / h, 0, 1]; body(1); W.uVP = vp; W.uSonar = sonar.t[0];
+    gl.bindTexture(gl.TEXTURE_2D, sonar.t[0]); gl.generateMipmap(gl.TEXTURE_2D);
+  }
+  into(mirror); clear(0, 0, 0, 0);
+  if (up && s.k > 0 && !probe) { W.uFlip = -1; body(3); W.uFlip = 1; }
+
+  into(target); clear(0, 0, 0, 1);
+  const pitch = asin(s.cam.dir.f[1]), yaw = atan2(-s.cam.dir.f[0], -s.cam.dir.f[2]), wide = pitch < -.42 ? PI : min(PI, atan2(L.tx * 1.25, cos(pitch) - abs(sin(pitch)) * L.ty) + .22);
+  use(seaP, W, { uCenter: [s.cam.eye[0], s.cam.eye[2]], uFan: [-yaw, wide], uReach: [3.2, 2600], uProbe: probe ? 1 : 0, uHush: s.hush, uGlow: s.glow, uFoam: s.foam, uMirror: mirror.t[0], uSize: [target.w, target.h] });
+  const sheet = seaMesh[light ? 1 : 0]; gl.bindVertexArray(sheet.vao); gl.drawElements(gl.TRIANGLES, sheet.count, gl.UNSIGNED_INT, 0);
+  if (up) body(probe ? 2 : 0);
+  if (probe) return;
+  const flock = (f, more, n = f.n) => { use(splashP, W, { uSoft: soft }, more); gl.bindVertexArray(f.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); };
+  if (early) {                                                     // はじめ。ページを破ってとび出す文字と、落ちたときの文字
+    const facing = { uRight: [1, 0, 0], uUp: [0, 0, -1] }, fallen = { uNow: s.again, uBright: s.late, uHome: [LANDING[0] + 1.2 - SPOT[0], 0, LANDING[1] - .3 - SPOT[2]] };
+    if (s.now > 0) { flock(drops.letters, facing, drops.letters.some); flock(drops.torn, { ...facing, uTear: 1, uHome: [0, 0, 0], uStray: 0 }); }
+    if (s.again > 0) flock(drops.letters, fallen, drops.letters.some);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.depthMask(false); gl.bindVertexArray(drops.mist.vao);
+    for (const more of [{ uNow: s.now }, fallen]) if (more.uNow > 0) { use(mistP, W, { uPx: target.h * z / L.ty }, more); gl.drawArrays(gl.POINTS, 0, drops.mist.n); }
+    gl.depthMask(true); gl.disable(gl.BLEND);
+  } else if (s.now > 0) flock(drops.letters);
+  if (s.cam.dir.f[1] > -.9) {
+    use(skyP, W, { uBack: inverse(L.vp), uLens: L.eye, uMaria: maria.flatMap(onDisc), uRays: [[-43, -11, 3, 1], [10, -20, 3, .8], [8, -38, 2, .7], [24, -47, 2, .9]].flatMap(onDisc) }); cover();
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.depthMask(false);
+    use(starP, W); gl.bindVertexArray(stars.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, stars.n);
+    if (s.k > 0 && s.flat < 1) { use(mistP, W, { uPx: target.h * z / L.ty }); gl.bindVertexArray(drops.mist.vao); gl.drawArrays(gl.POINTS, 0, drops.mist.n); }
+    gl.depthMask(true); gl.disable(gl.BLEND);
+  }
+}
+
+// しぶきが重ならないます目の文字は、海や鯨や空に書く。どこがそうかを、最後のカメラから見ておく
+{
+  const w = PAGE.cols * 4, h = PAGE.rows * 8, eyeing = canvasOf([texture(w, h, DEEP, null, NEAR)], { depth: true }), px = new Float32Array(w * h * 4);
+  size(320, 180); paintWorld(direct(CUE.align), { target: eyeing, probe: true });
+  gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, px); eyeing.free();
+  for (const l of splash.letters) if (l.cell) {
+    const [c, r] = l.cell; let nearest = 1e9, body = 0;
+    for (let i = 0; i < 32; i++) { const k = ((h - 1 - r * 8 - (i >> 2)) * w + c * 4 + (i & 3)) * 4; if (px[k] > 0) nearest = min(nearest, px[k]); body += px[k + 1]; }
+    l.self[3] = body > 12 ? 1 : 0; if (l.z < nearest - .2) pageBytes[(r * PAGE.cols + c) * 4 + 3] = 255;
+  }
+  drops = splash.build();
+}
+
+const halton = (i, b) => { let f = 1, r = 0; for (; i > 0; i = floor(i / b)) { f /= b; r += f * (i % b); } return r; };
+function draw(t, { samples = 1, fps = 60, shutter = .5, frame = 0, light = false, tweak = null } = {}) {
+  const many = samples > 1, at = u => Object.assign(direct(t < 0 ? t : clamp(u, 0, FILM)), tweak);
+  if (many) { into(sum); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); }
+  for (let i = 0; i < samples; i++) {                              // 1コマを何度も書いて重ねる。動きのぶれと、ピントのぼけになる
+    const s = at(t + ((i + .5) / samples - .5) * shutter / fps * (many ? 1 : 0));
+    const j = i + 1 + (frame % 16) * 64, r = s.iris * sqrt(halton(j, 5)), a = halton(j, 7) * TAU;
+    paintWorld(s, many ? { shift: [(halton(j, 2) * 2 - 1) / view.width, (halton(j, 3) * 2 - 1) / view.height], slip: [cos(a) * r, sin(a) * r], sharp: samples > 4 ? .6 : .85, light } : { light });
+    if (many) { gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); into(sum); use(addP, { uT: hdr.t[0], uGain: 1 / samples }); cover(); gl.disable(gl.BLEND); }
+  }
+  const image = (many ? sum : hdr).t[0]; gl.disable(gl.DEPTH_TEST);
+  for (let i = 0; i < blooms.length; i += 2) { into(blooms[i]); use(downP, { uT: i ? blooms[i - 2].t[0] : image, uFirst: i ? 0 : 1 }); cover(); }
+  let up = blooms[blooms.length - 2];
+  for (let i = blooms.length - 4; i >= 0; i -= 2) { into(blooms[i + 1]); use(upP, { uT: up.t[0], uKeep: blooms[i].t[0], uWide: .62 }); cover(); up = blooms[i + 1]; }
+  const s = at(t), start = 1 - ramp(0, .5, t);
+  into(null); use(lastP, { uT: image, uBloom: up.t[0], uFlat: s.flat, uStart: start, uSeed: frame % 97 }); cover();
+}
+
+// ======== 音
+// 音も、全部ここで作る。雨も、波も、鯨の声も、1秒に48,000この数を計算する
+
+const RATE = 48000, pitchOf = n => 440 * 2 ** ((n - 69) / 12);
+async function compose() {
+  const N = FILM * RATE, dry = [0, 1].map(() => new Float32Array(N)), hall = [0, 1].map(() => new Float32Array(N)), rnd = random(404);
+  const noise = () => rnd() * 2 - 1, breathe = () => new Promise(r => setTimeout(r));
+  // from 秒から、波の形 wave を鳴らす。pan は左右、send はひびきの大きさ
+  const play = (from, long, pan, send, gain, wave) => {
+    const a = round(from * RATE), n = min(round(long * RATE), N - a), l = gain * cos((pan + 1) * PI / 4), r = gain * sin((pan + 1) * PI / 4);
+    for (let i = 0; i < n; i++) { const x = wave(i / RATE, i); dry[0][a + i] += x * l; dry[1][a + i] += x * r; hall[0][a + i] += x * l * send; hall[1][a + i] += x * r * send; }
+  };
+  const tape = (from, buffer, pan, send, gain, rate = 1) => play(from, (buffer.length - 2) / RATE / rate, pan, send, gain, (_, i) => { const x = i * rate, k = floor(x); return mix(buffer[k], buffer[k + 1], x - k); });
+  // 高い音を、まるくする
+  const pipe = () => { let y = 0, z = 0; return (x, hz) => { const k = min(TAU * hz / RATE, 1); y += (x - y) * k; z += (y - z) * k; return z; }; };
+  // 小さくなっていく波の足し算。[高さ, 長さ, 強さ] しだいで、キーにも、ピアノにも、かねにもなる
+  const ring = (modes, long, hit = 0) => {
+    const out = new Float32Array(round(long * RATE));
+    for (const [f, d, a] of modes) { const c = cos(TAU * f / RATE), s = sin(TAU * f / RATE), k = exp(-1 / (d * RATE)); let x = 0, y = a; for (let i = 0; i < out.length; i++) { out[i] += x; const u = (x * c + y * s) * k; y = (y * c - x * s) * k; x = u; } }
+    for (let i = 0; i < min(out.length, 900); i++) out[i] += noise() * hit * exp(-i / 60);
+    return out;
+  };
+  const key = (p = 1) => ring([[176, .030, .50], [388, .021, .40], [905, .011, .24], [2140, .006, .26], [3720, .0038, .20], [6100, .0022, .13]].map(([f, d, a]) => [f * p * (.93 + .14 * rnd()), d / sqrt(p), a * (.7 + .6 * rnd())]), .16, .30);
+  const keys = Array.from({ length: 24 }, (_, i) => key(.86 + .02 * i));
+
+  // 水の音。鯨の時間で作り、見る人の時間で鳴らす。時間が遅くなるほど、ひくく、遠くなる
+  const long = round(1.8 * RATE), reel = [0, 1].map(() => { const a = pipe(), b = pipe(), c = pipe(); return Float32Array.from({ length: long }, (_, i) => { const t = i / RATE, x = noise(), body = a(x, 900); return b(x, 9000) * .60 * exp(-t / .16) * min(i / 40, 1) + body * 2.6 * exp(-t / .55) + (x - c(x, 4200)) * .16 * ramp(.02, .3, t) * exp(-t / .8); }); });
+  for (let i = 0; i < 3400; i++) { const t = 1.72 * rnd() ** 1.35, k = keys[floor(rnd() * 24)], at = floor(t * RATE), rate = 1.2 + 4.2 * rnd() ** 1.5, g = .55 * rnd() ** 3 * exp(-t * .8), pan = rnd(); for (let j = 0; j * rate < 5200 && at + j < long; j++) { const x = k[floor(j * rate)] * g; reel[0][at + j] += x * (1 - pan); reel[1][at + j] += x * pan; } }
+  const crash = (from, secs, gain, fade, clock) => [-1, 1].forEach((side, c) => play(from, secs, side * .8, .42, gain, t => { const x = min(clock(t) * RATE, long - 2), k = floor(x); return mix(reel[c][k], reel[c][k + 1], x - k) * (1 - ramp(fade, secs, t)); }));
+  const boom = (from, gain) => { let p = 0, q = 0; play(from, 3.2, 0, .22, gain, t => { p += (31 + 66 * exp(-t * 7)) / RATE; q += (46 + 120 * exp(-t * 16)) / RATE; return (sin(TAU * p) * exp(-t * 1.25) + .6 * sin(TAU * q) * exp(-t * 5)) * min(t * 400, 1); }); };
+  const heart = (at, gain) => { let p = 0; play(at, .5, 0, .12, gain, t => { p += (39 + 34 * exp(-t * 22)) / RATE; return sin(TAU * p) * exp(-t * 11) * min(t * 160, 1); }); };
+  // はじめ。ページが破れ、時間が止まりかけ、落ちる
+  crash(0, 2.2, .70, .7, t => plunge(t) - plunge(0)); boom(0, .62); heart(1.12, .34); heart(1.42, .24);
+  { const a = pipe(), b = pipe(); play(2.05, .96, 0, .30, .9, t => { const u = t / .96, x = noise(), hz = 260 * 12 ** u; return (a(x, hz * 1.7) - b(x, hz * .5)) * u ** 2.6; }); }
+  crash(CUE.slam, 1.6, .60, .5, t => t * 1.1); boom(CUE.slam, .60);
+  // ばらばらになった文字が、雨のように落ちる
+  for (let i = 0; i < 760; i++) { const u = (i + rnd()) / 760, t = CUE.slam + .06 + 4.2 * u ** .72; tape(t, keys[floor(rnd() * 24)], noise() * .9 * min(u * 3, 1), .55, .060 * rnd() ** 2 * (1 - u) ** .6, 1.6 + 2.2 * rnd()); }
+  await breathe();
+
+  // 波の音。左右べつべつの音を、波に合わせて開けたり閉じたりする
+  const surf = curve(0,.030, 0.5,.016, 1.1,.004, 2.4,.004, 3,.012, 3.2,.075, 4,.034, 5.26,.018, 7.07,.045, 8.47,.060, 10.97,.046, 12.57,.030, 13.23,.05, 13.6,.09, 15.9,.028, 17.8,.006, 20.4,.003, 22.9,.010, 24.17,.016, 25.3,.010, 26,.0011, 27.9,.0009);
+  [-1, 1].forEach((side, c) => {
+    const a = pipe(), b = pipe(); let pink = 0;
+    play(0, FILM, side * .92, .16, 1, (t, i) => { if (i % 48 === 0) pink = surf(t) * (.72 + .28 * sin(t * .83 + c * 1.9) * sin(t * .31 + 1)); const x = noise(); return (a(x, 260) * 5.5 + b(x, 1500 + 500 * sin(t * .7 + c)) * .9) * pink; });
+  });
+  await breathe();
+
+  const shut = curve(25.4,1, 26.05,0, 27.2,0, 28.2,.8, 29.3,.7, 30,0);        // ページが閉じると、ひびきも閉じる。鯨が下を通る間だけ、また開く
+  // げん。すこしずつ高さのちがう音を、6本重ねる
+  const bright = curve(0,3400, 0.5,1300, 1.1,360, 2.6,240, 2.99,260, 3.02,2400, 3.7,620, 4.6,300, 5.75,420, 7.32,620, 8.11,1500, 9.54,1250, 11.26,520, 13.15,2600, 13.4,5200, 14.8,3000, 16.6,1300, 18.2,620, 20,300, 21.6,520, 23,1500, 23.95,3600, 25.2,2600, 25.9,170);
+  const string = (from, long, midi, gain, rise, fall, send = .55) => {
+    for (let v = 0; v < 6; v++) {
+      const f = pitchOf(midi) * 2 ** ((v - 2.5) * 5.2 / 1200), step = f / RATE, tube = pipe(), wob = rnd() * TAU, deep = min(1, 90 / f); let p = rnd(), hz = 0, env = 0;
+      play(from, long, (v - 2.5) / 2.9 * (1 - deep * .7), send * (1 - deep * .6), gain / 6, (t, i) => {
+        if (i % 64 === 0) { hz = max(bright(from + t), f * 1.1); env = ramp(0, rise, t) * (1 - ramp(long - fall, long, t)) * (1 + .10 * sin(t * (4.1 + v * .3) + wob)); }
+        p += step * (1 + .0012 * sin(t * 1.7 + wob)); if (p >= 1) p -= 1;
+        const edge = p < step ? (p / step) * 2 - (p / step) ** 2 - 1 : p > 1 - step ? ((p - 1) / step) ** 2 + (p - 1) / step * 2 + 1 : 0;         // かどをまるめて、にごらないようにする
+        return tube(2 * p - 1 - edge, hz) * env;
+      });
+    }
+  };
+  const chord = (from, long, rise, fall, gain, notes) => notes.forEach((n, i) => string(from, long, n, gain * (n < 40 ? 1.25 : n > 62 ? .72 : 1), rise, fall));
+  chord(0, 1.5, .012, 1.3, .200, [26, 38, 45, 50, 57, 62]); chord(3.0, 2.2, .012, 1.9, .125, [26, 38, 45, 50]);
+  chord(3.2, 4.99, 2.6, 1.9, .085, [38, 45, 50, 57]); chord(CUE.shadow + .4, 3.11, 1.8, 1.5, .045, [53, 64]);
+  chord(CUE.horizon - .25, 3.38, .9, 1.2, .150, [34, 41, 50, 57, 60, 65]); await breathe();
+  chord(9.4, 2.87, .8, 1.1, .135, [31, 43, 50, 58, 62, 65, 69]);
+  chord(11.19, 2.05, 1.9, .06, .125, [33, 45, 52, 57, 62, 64]); await breathe();
+  chord(13.4, 3.9, .05, 2.2, .220, [26, 38, 45, 50, 54, 57, 62, 64, 69, 74]); await breathe();
+  chord(15.7, 4.0, 1.3, 2.0, .110, [31, 38, 47, 50, 55, 59, 66, 69]);
+  chord(19, 3.4, 1.4, 1.4, .070, [38, 45]); await breathe();
+  chord(21.4, 1.9, 1.0, .7, .090, [40, 47, 55, 59, 62, 66]); chord(22.6, 1.42, .9, .05, .160, [33, 45, 52, 59, 61, 64, 69]);
+  chord(24, 2.05, .02, 1.1, .165, [26, 38, 45, 54, 57, 62, 66, 69, 74]); await breathe();
+
+  // ピアノ
+  const piano = (t, midi, gain, pan = 0, send = .75) => { const f = pitchOf(midi), long = 3.4 * 2 ** ((60 - midi) / 24); tape(t, ring(Array.from({ length: 9 }, (_, i) => [f * (i + 1) * sqrt(1 + .00035 * (i + 1) ** 2), long / (1 + .7 * i), .5 * exp(-i * .85)]).flatMap(([h, d, a]) => [[h, d, a], [h * 1.0008, d * .6, a * .6]]), min(4.2, CUE.flat + .85 - t), .010).map((x, i) => x * shut(t + i / RATE)), pan, send, gain); };
+  [[4.05,69,.075,-.3], [4.93,74,.07,.2], [5.88,76,.075,-.1], [6.66,72,.06,.3], [7.72,46,.10,0], [7.79,58,.10,-.3], [7.91,65,.10,.1], [8.04,69,.11,.3], [8.2,74,.12,-.1], [8.65,81,.085,.35], [9.19,77,.075,.1],
+    [9.58,43,.10,0], [9.65,62,.09,-.2], [9.79,65,.09,.2], [9.96,70,.10,.35], [10.47,76,.085,-.25], [11.04,74,.075,0], [20.15,66,.13,-.1], [20.95,69,.12,.2], [21.75,74,.11,0], [22.35,71,.10,-.3], [22.75,69,.10,.2], [23.15,73,.11,-.1], [23.5,76,.12,.25],
+    [24,50,.20,0], [24,74,.20,-.1], [24,86,.09,.2]].forEach(k => piano(...k)); await breathe();
+
+  // 鯨の声。高さのすべる声と、長いのど
+  const sing = (from, long, pan, send, gain, pitch, loud, throat = [380, 940]) => {
+    const amp = new Float32Array(17), tube = pipe(); let p = rnd(), f = 0, a = 0, rough = 0;
+    play(from, long, pan, send, gain, (t, i) => {
+      if (i % 64 === 0) { f = pitchOf(pitch(t) + .16 * sin(t * 31) * ramp(.3, 1.2, t) + .05 * noise()); a = loud(t); rough = .22 * ramp(170, 90, f); for (let n = 1; n < 17; n++) amp[n] = (.30 / n + exp(-(((n * f - throat[0]) / 210) ** 2)) + .42 * exp(-(((n * f - throat[1]) / 260) ** 2))) * (n * f < 3200 ? 1 : 0) / sqrt(n); }
+      p += f / RATE; if (p > 1e4) p -= 1e4; const c = 2 * cos(TAU * p); let x = 0, u = 0, v = sin(TAU * p);
+      for (let n = 1; n < 17; n++) { x += v * amp[n]; const w = c * v - u; u = v; v = w; }
+      return tube(x + noise() * .05, 2600) * a * (1 - rough + rough * sin(TAU * p * .5));
+    });
+  };
+  const voice = (long, up = .35, down = .8) => t => ramp(0, up, t) * (1 - ramp(long - down, long, t));
+  sing(.86, 2.1, .1, 1.2, .080, curve(0,50, .30,57, .85,65, 1.25,64, 2.1,47), voice(2.1, .22, .9));
+  sing(5.01, 2.7, -.1, 1.1, .085, curve(0,43, .5,46, 1.3,53, 1.9,52, 2.7,41), voice(2.7, .5, 1.2));
+  sing(8.11, 2.5, .25, 1.3, .060, curve(0,53, .5,57, 1.1,65, 1.6,69, 2.1,67, 2.5,60), voice(2.5));
+  sing(10.26, 1.8, -.35, 1.3, .034, curve(0,65, .7,72, 1.2,70, 1.8,62), voice(1.8)); await breathe();
+  sing(14.3, 3.6, .05, 1.2, .085, curve(0,50, .7,57, 1.6,66, 2.4,64, 3.6,52), voice(3.6, .8, 1.6));
+  sing(20.4, 1.7, .05, .45, .110, curve(0,31, .5,36, 1.0,38, 1.7,33), voice(1.7, .5, .8), [190, 420]);
+  sing(27.6, 2.2, .1, 1.0, .070, curve(0,41, .6,48, 1.3,55, 1.7,53, 2.2,45), voice(2.2, .6, 1.2));
+  sing(SAID + .12, .85, -.45, .30, .055, curve(0,77, .25,82, .5,81, .85,74), voice(.85, .12, .4), [1100, 1900]); await breathe();
+
+  // 海が静まり、もりあがる
+  { const a = pipe(), b = pipe(); let q = 0; play(11.48, 1.77, 0, .35, 1, t => { const u = t / 1.77, x = noise(), hz = 160 * 26 ** u; q += (28 + 30 * u * u) / RATE; return (a(x, hz * 1.6) - b(x, hz * .5)) * .55 * u ** 3.2 + sin(TAU * q) * .34 * u ** 2; }); }
+  crash(CUE.breach, 5, .78, 2.6, t => leapTime(CUE.breach + t)); boom(CUE.breach, .80); await breathe();
+
+  // 時間が止まる。空に残ったしずくが、かすかに鳴る
+  [74, 76, 78, 81, 86, 88, 90, 93, 98, 100, 102, 105].forEach((n, i) => { const f = pitchOf(n), w = .5 + 1.7 * rnd(), q = rnd() * TAU; let p = rnd(); play(16.2, 7.6, noise() * .85, 1.0, .0125 / (1 + i * .10), t => { p += f / RATE; return sin(TAU * p) * max(sin(t * w + q), 0) ** 2 * ramp(0, 2, t) * (1 - .75 * ramp(3.3, 4.2, t) * (1 - ramp(5.2, 7, t))) * (1 - ramp(7, 7.6, t)); }); });
+  [81, 86, 88, 93, 98, 102].forEach((n, i) => { const f = pitchOf(n), q = rnd() * TAU; let p = rnd(); play(.5, 2.0, noise() * .85, 1.0, .017 / (1 + i * .12), t => { p += f / RATE; return sin(TAU * p) * (.6 + .4 * sin(t * 7 + q)) * ramp(0, .55, t) * (1 - ramp(1.35, 2, t)); }); });
+  for (let i = 0; i < 46; i++) { const t = 16.8 + 6.4 * rnd(), f = pitchOf([86, 90, 93, 98, 100, 102][floor(rnd() * 6)]); tape(t, ring([[f, .5, .5], [f * 2.76, .16, .16], [f * 5.4, .05, .06]], 1.4), noise() * .9, 1.2, .018 * rnd() * (t > 19.8 && t < 21.8 ? .35 : 1)); }
+  // 目が合う。大きな、心ぞうの音
+  [20.02, 20.3, 21.38, 21.66].forEach((at, i) => heart(at, i % 2 ? .30 : .42));
+  { const a = pipe(), b = pipe(); play(21.56, 1.5, -.1, .5, .32, t => { const x = noise(); return (a(x, 900) - b(x, 220)) * ramp(0, .18, t) * exp(-max(t - .15, 0) * 2.8); }); }
+
+  // 文字が重なって、最後の1打になる
+  for (let i = 0; i < 900; i++) { const u = rnd() ** 1.9, t = CUE.align - .004 - 2.7 * u; tape(t, keys[floor(rnd() * 24)], noise() * min(u * 2.2, .95), .30, .20 * rnd() ** 2 * (1 - u) ** 2.2, .9 + 1.5 * rnd() + u); }
+  for (let i = 0; i < 9; i++) tape(CUE.align + .0012 * i, key(.70 + .07 * i), noise() * .5, .35, .20);
+  { let p = 0; play(CUE.align, 1.6, 0, .2, .55, t => { p += (36.7 + 40 * exp(-t * 16)) / RATE; return sin(TAU * p) * exp(-t * 2.6) * min(t * 300, 1); }); }
+  // 波が閉じて、ページに戻る
+  { const a = pipe(), b = pipe(); play(CUE.flat, .92, -.25, .10, .8, t => { const u = t / .92, x = noise(), hz = 5200 * .05 ** u; return (a(x, hz) - b(x, hz * .3)) * .30 * sin(PI * u ** .8) ** 2; }); }
+  tape(CUE.flat + .86, keys[4], -.45, .05, .12); tape(SAID, keys[7], -.45, .08, .20); tape(SAID + .085, keys[13], -.45, .08, .16);
+  tape(SAID + .085, ring([[pitchOf(86), .55, .5], [pitchOf(93), .35, .28], [pitchOf(98) * 1.01, .12, .1]], 1.2), -.3, .5, .045); await breathe();
+
+  // ひびき。だれもいない、広い海
+  const stage = new OfflineAudioContext(2, N, RATE), space = stage.createBuffer(2, 6.5 * RATE, RATE), sent = stage.createBuffer(2, N, RATE);
+  for (const c of [0, 1]) {
+    const h = space.getChannelData(c), a = pipe(); let power = 0;
+    for (let i = 0; i < h.length; i++) { const t = i / RATE - .022; h[i] = t < 0 ? 0 : a(noise(), 900 + 7600 * exp(-t * 1.5)) * exp(-t / .92) * (1 - exp(-t / .035)); power += h[i] ** 2; }
+    for (let i = 0; i < h.length; i++) h[i] /= sqrt(power); sent.copyToChannel(hall[c], c);
+  }
+  const source = stage.createBufferSource(), echo = stage.createConvolver(); source.buffer = sent; echo.normalize = false; echo.buffer = space;
+  source.connect(echo).connect(stage.destination); source.start(); const wet = await stage.startRendering();
+
+  // 全部を1つにする。跳ぶすぐ前だけ、音を消す
+  const hold = curve(13.16,1, 13.23,0, 13.395,0, 13.4,1), out = [0, 1].map(c => { const w = wet.getChannelData(c); let slow = 0, h = 1, e = 1; return dry[c].map((x, i) => { if (i % 16 === 0) { h = hold(i / RATE); e = shut(i / RATE); } x = (x + w[i] * .9 * e) * h; slow += (x - slow) * .0032; return Math.tanh((x - slow) * 1.25); }); });
+  // 大きすぎる音は、すこし手前から、なめらかに下げる
+  const top = .84, ahead = 240, need = new Float32Array(N).fill(1); let g = 1;
+  for (let i = 0; i < N; i++) { const p = max(abs(out[0][i]), abs(out[1][i])); if (p > top) for (let j = max(i - ahead, 0); j <= i; j++) need[j] = min(need[j], top / p); }
+  for (let i = 0; i < N; i++) { g += (need[i] - g) * (need[i] < g ? .025 : .00012); const e = min(i / 96, 1, (N - i) / 14400); out[0][i] = clamp(out[0][i] * g, -.89, .89) * e; out[1][i] = clamp(out[1][i] * g, -.89, .89) * e; }
+  return out;
+}
+
+// 音を、ファイルの形にする
+async function wav() {
+  const [l, r] = await compose(), b = new DataView(new ArrayBuffer(44 + l.length * 8)), word = (at, s) => [...s].forEach((c, i) => b.setUint8(at + i, c.charCodeAt(0)));
+  word(0, 'RIFF'); b.setUint32(4, 36 + l.length * 8, true); word(8, 'WAVEfmt '); b.setUint32(16, 16, true); b.setUint16(20, 3, true); b.setUint16(22, 2, true);
+  b.setUint32(24, RATE, true); b.setUint32(28, RATE * 8, true); b.setUint16(32, 8, true); b.setUint16(34, 32, true); word(36, 'data'); b.setUint32(40, l.length * 8, true);
+  for (let i = 0; i < l.length; i++) { b.setFloat32(44 + i * 8, l[i], true); b.setFloat32(48 + i * 8, r[i], true); } return b.buffer;
+}
+
+// ======== 生きているページ
+// 画面は、音の時間に合わせて動く。終わったら、ページをつかんで、見る場所を変えられる
+
+const DEPTH = dot(sub(HEART, LAST.eye), LAST.dir.f), PIVOT = add(LAST.eye, LAST.dir.f, DEPTH);
+const LOWEST = asin((PIVOT[1] - 1.7) / DEPTH) - LAST.turn[1], HIGHEST = -1.35 - LAST.turn[1];
+function around(a, b, wide) {                                      // 横に a、上下に b だけ回った所から見る。0, 0 でだけ、読める
+  const [yaw, pitch, roll] = LAST.turn, away = hypot(a, b), dir = away ? basis(yaw + a, pitch + b, roll) : LAST.dir, eye = away ? add(PIVOT, dir.f, -DEPTH) : LAST.eye;
+  return { cam: { ...LAST, eye, dir }, flat: 1 - ramp(0, .05, away), match: 1 - ramp(.02, .35, away), project: 1 - ramp(.12, .8, away), ghost: 0, deep: false, under: 0, zoom: mix(CLOSE.zoom, 1, wide), aim: [(CLOSE.col / 64 - 1) * (1 - wide), (1 - CLOSE.row / 18) * (1 - wide)] };
+}
+
+function live() {
+  const [panel, note, play, quiet] = ['panel', 'note', 'play', 'quiet'].map(id => document.getElementById(id));
+  const sound = compose(), LEVELS = [[.4, 1], [.55, 1], [.75, 1], [1, 1], [1, 2], [1, 4]];
+  let state = 'wait', clock, finish, speaker, record, level = 3, roof = 5, late = 0, calm = 0, before = 0, frame = 0, lit = null, shape = '';
+  let a = 0, b = 0, va = 0, vb = 0, wide = 0, grab = null, hold = 0, loose = false;
+
+  // 間に合わなければあらく、間に合えばこまかく書く。止まっているときは、いちばんこまかく書く
+  const pace = ms => {
+    if (ms > 250) return; late = ms > 21 ? late + 1 : max(late - .2, 0); calm = ms < 18.5 ? calm + 1 : 0;
+    if (late > 7 && level > 0) { roof = --level; late = calm = 0; } else if (calm > 80 && level < roof) { level++; calm = 0; }
+  };
+  const paint = (t, tweak, still) => {
+    const [k, samples] = LEVELS[still ? 5 : level], d = min(devicePixelRatio, still ? 4 : 2, sqrt((still ? 12e6 : 4.2e6) / innerWidth / innerHeight)) * k; size(max(round(innerWidth * d), 2), max(round(innerHeight * d), 2));
+    draw(t, { samples, shutter: 0, frame: frame++, light: !still && level < 3, tweak: { iris: 0, ...tweak } });
+  };
+  const show = (text, again) => { panel.classList.remove('away'); say(note, text); say(play, again ? '[ もう1度見る ]' : '[ 音ありで見る ]'); say(quiet, '[ 音なしで見る ]'); play.hidden = quiet.hidden = false; };
+  const emit = (from, long) => { const s = speaker.createBufferSource(); s.buffer = record; s.connect(speaker.destination); const at = speaker.currentTime + .06; s.start(at, from, long); return at; };
+
+  sea.wake = async (loud = true) => {
+    if (state === 'play' || state === 'busy') return '鯨は、もう目をさましています'; state = 'busy'; play.hidden = quiet.hidden = true;
+    if (loud) {
+      speaker ??= new AudioContext({ sampleRate: RATE }); await Promise.race([speaker.resume(), new Promise(r => setTimeout(r, 400))]);
+      if (!record) { say(note, '音を計算しています…'); const [l, r] = await sound; record = speaker.createBuffer(2, l.length, RATE); record.copyToChannel(l, 0); record.copyToChannel(r, 1); }
+    }
+    if (loud && speaker.state === 'running') { const at = emit(0); clock = () => speaker.currentTime - at - (speaker.outputLatency || 0); }
+    else { const at = performance.now(); clock = () => (performance.now() - at) / 1000; }
+    a = b = va = vb = wide = late = calm = 0; roof = min(roof + 1, 5); state = 'play'; panel.classList.add('away'); view.classList.remove('loose');
+    return new Promise(done => { finish = () => { state = 'done'; lit = null; view.classList.add('loose'); show('ページをつかんで動かすと、文字がほどけます', true); done('鯨 1頭'); }; });
+  };
+
+  const tick = now => {
+    requestAnimationFrame(tick); const ms = now - before, dt = min(ms / 1000, .04); before = now;
+    const on = now % 1060 < 580, seen = `${innerWidth} ${innerHeight} ${devicePixelRatio} ${level}`, stale = on !== lit || seen !== shape; lit = on; shape = seen;
+    if (state === 'play') { pace(ms); const t = clock(); paint(clamp(t, 0, FILM)); if (t >= FILM) finish(); return; }
+    if (state !== 'done') { if (stale) paint(-1, { blink: on }, true); return; }
+    if (!grab && now > hold && (a || b)) {                         // 手をはなすと、読める場所へ戻っていく
+      va += (-a * 26 - va * 8.6) * dt; vb += (-b * 26 - vb * 8.6) * dt; a += va * dt; b += vb * dt;
+      if (hypot(a, b) < .004 && hypot(va, vb) < .06) { a = b = va = vb = 0; loose = false; panel.classList.remove('away'); if (speaker?.state === 'running' && record) emit(CUE.align - .004, .9); lit = null; return; }
+    }
+    if (loose && wide < 1) wide = min(wide + dt * 1.6, 1);
+    if (a || b || stale || (loose && wide < 1)) { if (a || b) pace(ms); paint(FILM, { ...around(a, b, ramp(0, 1, wide)), blink: on }, !a && !b && (!loose || wide === 1)); }
+  };
+  const swing = (x, y) => { a = x; b = clamp(y, HIGHEST, LOWEST); loose = true; panel.classList.add('away'); };
+  view.addEventListener('pointerdown', e => { if (state !== 'done') return; view.setPointerCapture(e.pointerId); a -= TAU * round(a / TAU); grab = { x: e.clientX, y: e.clientY, a, b }; });
+  view.addEventListener('pointermove', e => { if (grab) swing(grab.a - (e.clientX - grab.x) / innerWidth * 4, grab.b + (e.clientY - grab.y) / innerHeight * 1.8); });
+  for (const k of ['pointerup', 'pointercancel']) view.addEventListener(k, () => { grab = null; a -= TAU * round(a / TAU); va = vb = 0; });
+  addEventListener('keydown', e => {
+    const step = { ArrowLeft: [.10, 0], ArrowRight: [-.10, 0], ArrowUp: [0, -.06], ArrowDown: [0, .06] }[e.key];
+    if (state === 'done' && step) { e.preventDefault(); swing(a + step[0], b + step[1]); va = vb = 0; hold = performance.now() + 900; }
+    else if (e.key === 'Enter' && state === 'wait' && document.activeElement === document.body) sea.wake();
+  });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) speaker?.suspend(); else speaker?.resume(); });
+  play.addEventListener('click', () => sea.wake()); quiet.addEventListener('click', () => sea.wake(false));
+  show('30秒。音が出ます', false); requestAnimationFrame(tick);
+}
+
+const sea = window.sea = { gl, size, draw, wav, ready: true };
+if (location.hash !== '#still') live(); else document.getElementById('panel').remove();
+</script>
+</body>
+</html>
